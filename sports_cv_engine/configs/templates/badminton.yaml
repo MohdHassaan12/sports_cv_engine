@@ -1,0 +1,42 @@
+sport: badminton
+display_name: "Badminton Smash Speed & Court Placement Analyzer"
+
+detector:
+  backend: auto              # auto (roboflow if key+model set, else local rfdetr) | roboflow | rfdetr | mock
+  roboflow_model_id: ""      # falls back to ROBOFLOW_BADMINTON_MODEL_ID env var
+  rfdetr_variant: medium
+  weights_path: ""
+  confidence_threshold: 0.30
+  class_aliases:
+    ball: ["shuttlecock", "shuttle", "birdie", "ball"]
+    racket: ["badminton racket", "racket"]
+    player: ["player", "person"]
+
+pose:
+  enabled: true
+  dominant_hand: right       # Dominant hand: right | left
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+
+calibration:
+  ball_diameter_m: 0.065     # Standard shuttlecock skirt diameter
+  court_length_m: 13.40
+  court_width_m: 6.10
+  pixels_per_meter: 75.0
+
+analytics:
+  min_shot_gap_frames: 12
+  shot_speed_threshold_kmh: 15.0
+  max_valid_speed_kmh: 500.0  # Smashes can reach 400+ km/h
+  trail_length: 18
+  court_zone_norm:
+    - [0.05, 0.05]
+    - [0.95, 0.05]
+    - [0.95, 0.95]
+    - [0.05, 0.95]
+
+hud:
+  layout: bottom             # bottom 4-panel dashboard: shots, breakdown, smash speed, court heatmap
+  panel_height_ratio: 0.38
+  show_skeleton: true
+  show_ball_trail: true

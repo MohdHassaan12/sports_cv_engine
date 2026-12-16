@@ -1,0 +1,16 @@
+# Core computer vision & numerics
+opencv-python>=4.10.0
+numpy>=1.26.0
+scipy>=1.13.0
+Pillow>=10.4.0
+PyYAML>=6.0.2
+python-dotenv>=1.0.1
+
+# Roboflow & RF-DETR detection + dataset/training stack
+rfdetr[train]>=1.1.0
+inference-sdk>=0.35.0
+roboflow>=1.1.48
+supervision>=0.25.0
+
+# Human pose estimation (33 3D landmarks)
+mediapipe>=0.10.14

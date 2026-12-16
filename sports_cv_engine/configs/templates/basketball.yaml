@@ -1,0 +1,40 @@
+sport: basketball
+display_name: "Basketball Shot Arc & Release Coach"
+
+detector:
+  backend: auto              # auto (roboflow if key+model set, else local rfdetr) | roboflow | rfdetr | mock
+  roboflow_model_id: ""      # falls back to ROBOFLOW_BASKETBALL_MODEL_ID env var
+  rfdetr_variant: medium
+  weights_path: ""
+  confidence_threshold: 0.35
+  class_aliases:
+    ball: ["basketball", "ball", "sports ball"]
+    hoop: ["rim", "hoop", "basket", "backboard"]
+    player: ["player", "person"]
+
+pose:
+  enabled: true
+  dominant_hand: right       # Shooting hand: right | left
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+
+calibration:
+  ball_diameter_m: 0.242     # FIBA/NBA size 7 basketball diameter
+  rim_height_m: 3.048        # 10 ft standard rim height
+  rim_diameter_m: 0.457      # Standard 18-inch rim
+  camera_fov_deg: 65.0
+  pixels_per_meter: 70.0
+
+analytics:
+  min_shot_gap_frames: 20
+  launch_speed_threshold_kmh: 8.0
+  arc_apex_min_height_ratio: 0.15
+  max_valid_speed_kmh: 80.0
+  trail_length: 25
+
+hud:
+  layout: right              # right 3-panel sidebar: shooting, mechanics, speed
+  sidebar_width_ratio: 0.40
+  show_skeleton: true
+  show_ball_trail: true
+  show_contact_pose_inset: true

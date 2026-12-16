@@ -1,0 +1,22 @@
+# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local configs
+.env
+
+# Generated videos, datasets, and training runs
+outputs/
+datasets/
+runs/
+weights/
+*.mp4
+*.mov
+*.pth
+*.pt
+*.onnx
+
+# macOS
+.DS_Store

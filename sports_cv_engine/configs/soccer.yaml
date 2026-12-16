@@ -1,0 +1,39 @@
+sport: soccer
+display_name: "Soccer Shooting & Biomechanics Coach"
+
+detector:
+  backend: auto              # auto (roboflow if key+model set, else local rfdetr) | roboflow | rfdetr | mock
+  roboflow_model_id: ""      # falls back to ROBOFLOW_SOCCER_MODEL_ID env var
+  rfdetr_variant: medium     # nano | small | medium | large
+  weights_path: ""           # optional local fine-tuned .pth checkpoint
+  confidence_threshold: 0.35
+  class_aliases:
+    ball: ["soccer ball", "soccer_ball", "football", "ball", "sports ball"]
+    net: ["net", "goal", "goalpost", "soccer goal"]
+    player: ["player", "person"]
+
+pose:
+  enabled: true
+  player_tag: "AA"           # Custom player tag displayed above red pointer
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+
+calibration:
+  ball_diameter_m: 0.22      # FIFA size 5 soccer ball diameter (22 cm)
+  goal_width_m: 7.32         # Standard full-size goal width (adjust to 3.66 or 5.0 for training goals)
+  goal_height_m: 2.44        # Standard full-size goal height (adjust to 1.83 or 2.0 for training goals)
+  camera_fov_deg: 65.0       # Typical iPhone 1x wide horizontal/vertical FOV estimate
+  initial_ball_distance_m: 12.0
+
+analytics:
+  contact_speed_jump_kmh: 18.0
+  max_valid_speed_kmh: 160.0
+  goal_line_tolerance_m: 0.6
+  trail_length: 18
+
+hud:
+  layout: right              # right 3-panel sidebar + bottom-left pose & joint angles insets
+  sidebar_width_ratio: 0.43
+  show_skeleton: true
+  show_contact_pose_inset: true
+  show_joint_angles_table: true

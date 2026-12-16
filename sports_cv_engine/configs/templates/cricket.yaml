@@ -1,0 +1,39 @@
+sport: cricket
+display_name: "Cricket Bowling Speed & Pitch Map Analyzer"
+
+detector:
+  backend: auto              # auto (roboflow if key+model set, else local rfdetr) | roboflow | rfdetr | mock
+  roboflow_model_id: ""      # falls back to ROBOFLOW_CRICKET_MODEL_ID env var
+  rfdetr_variant: medium
+  weights_path: ""
+  confidence_threshold: 0.35
+  class_aliases:
+    ball: ["cricket ball", "cricket_ball", "ball", "sports ball"]
+    stumps: ["stumps", "wicket"]
+    bat: ["bat", "cricket bat"]
+    player: ["bowler", "batsman", "player", "person"]
+
+pose:
+  enabled: true
+  bowling_arm: right         # Bowling arm: right | left
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+
+calibration:
+  ball_diameter_m: 0.072     # Standard leather cricket ball diameter
+  pitch_length_m: 20.12      # 22 yards crease-to-crease
+  camera_fov_deg: 65.0
+  pixels_per_meter: 65.0
+
+analytics:
+  min_delivery_gap_frames: 25
+  delivery_speed_threshold_kmh: 20.0
+  max_valid_speed_kmh: 170.0
+  trail_length: 20
+
+hud:
+  layout: bottom             # bottom 4-panel dashboard: speed, pitch length, speed history, pitch map
+  panel_height_ratio: 0.38
+  show_skeleton: true
+  show_ball_trail: true
+  show_contact_pose_inset: true

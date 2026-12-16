@@ -1,0 +1,8 @@
+videos/
+cache/
+data/
+third_party/
+__pycache__/
+*.pyc
+.venv/
+results/*.json

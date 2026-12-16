@@ -1,0 +1,43 @@
+sport: tennis
+display_name: "Tennis Stroke & Placement Analyzer"
+
+detector:
+  backend: auto              # auto (roboflow if key+model set, else local rfdetr) | roboflow | rfdetr | mock
+  roboflow_model_id: ""      # falls back to ROBOFLOW_TENNIS_MODEL_ID env var
+  rfdetr_variant: medium     # nano | small | medium | large
+  weights_path: ""           # optional local fine-tuned .pth checkpoint
+  confidence_threshold: 0.35
+  class_aliases:
+    ball: ["tennis ball", "tennis_ball", "ball", "sports ball"]
+    racket: ["tennis racket", "racket", "racquet"]
+    player: ["player", "person"]
+
+pose:
+  enabled: true
+  dominant_hand: right       # right | left (used for forehand vs. backhand classification)
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+
+calibration:
+  ball_diameter_m: 0.067     # ITF standard tennis ball diameter (6.7 cm)
+  wall_distance_m: 11.0      # Approximate player-to-wall distance for speed scaling
+  pixels_per_meter: 85.0     # Fallback 2D plane scale if homography points aren't provided
+  # Normalized [x, y] polygon of the practice wall / target court zone (0.0 to 1.0)
+  target_zone_norm:
+    - [0.12, 0.08]
+    - [0.92, 0.08]
+    - [0.92, 0.38]
+    - [0.12, 0.38]
+
+analytics:
+  min_stroke_gap_frames: 15
+  impact_speed_threshold_kmh: 25.0
+  max_valid_speed_kmh: 220.0
+  trail_length: 22
+
+hud:
+  layout: bottom             # bottom 5-panel dashboard matching reference layout
+  panel_height_ratio: 0.42
+  show_skeleton: true
+  show_ball_trail: true
+  show_impact_markers: true
