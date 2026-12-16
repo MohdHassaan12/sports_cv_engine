@@ -1,6 +1,6 @@
 # Sample CV Videos — Detailed Vision & OCR Analysis
 
-Generated using `flash_lite` subagents for all `.mp4` files in `/Users/mdhassan/Developer/Computer_Vision/Sample_CV_videos/`.
+Generated using `flash_lite` subagents for all `.mp4` files in `Sample_CV_videos/`.
 
 ---
 

@@ -68,12 +68,21 @@ python scripts/run_text.py --input data/test_GT.json --model Qwen/Qwen2.5-1.5B-I
     --output results/text_qwen2.5-1.5b_test.json
 python scripts/score.py results/text_qwen2.5-1.5b_test.json data/test_GT.json
 
-# video pipeline (needs dataset access + a GPU, e.g. a 24 GB card for the 8B model)
+# video pipeline (needs dataset access + a GPU; see the Colab notebook below)
 hf auth login
-bash scripts/fetch_data.sh --videos
+bash scripts/fetch_data.sh --videos test
 python scripts/run_video.py --input data/test_GT.json --videos videos \
-    --model Qwen/Qwen3-VL-8B-Instruct --output results/video_qwen3vl-8b_test.json
+    --model Qwen/Qwen3-VL-4B-Instruct --dtype fp16 --output results/video_test.json
+python scripts/score.py results/video_test.json data/test_GT.json
 ```
+
+### Run on Google Colab
+
+[`notebooks/colab_video_eval.ipynb`](notebooks/colab_video_eval.ipynb) does the whole video evaluation on a
+Colab GPU: install, Hugging Face login, test-split video download, a quick one-half check, then the full
+700-question score.
+[Open in Colab](https://colab.research.google.com/github/MohdHassaan12/sports_cv_engine/blob/main/soccer-streaming-vqa/notebooks/colab_video_eval.ipynb)
+(the link works once this notebook is on the `main` branch).
 
 The SoccerNet questions, videos and scorer are not redistributed here; `fetch_data.sh` downloads them.
 

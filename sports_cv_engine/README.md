@@ -53,7 +53,8 @@ Starter classes in `src/sports/upcoming.py` and starter configs in `configs/temp
 RF-DETR and Supervision require Python 3.10+. On this Mac, Python 3.11 is available via Homebrew:
 
 ```bash
-cd /Users/mdhassan/Developer/Computer_Vision/sports_cv_engine
+git clone https://github.com/MohdHassaan12/sports_cv_engine
+cd sports_cv_engine/sports_cv_engine
 /opt/homebrew/bin/python3.11 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip

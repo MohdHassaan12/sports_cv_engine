@@ -57,10 +57,14 @@ def gametime_to_ms(t: GameTime) -> int:
 
 class VideoAnswerer:
     def __init__(self, model_id: str = "Qwen/Qwen3-VL-8B-Instruct", video_root: str = "videos",
-                 cache_dir: str = "cache/frames", frames_now: int = 6, frames_recall: int = 6):
+                 cache_dir: str = "cache/frames", frames_now: int = 6, frames_recall: int = 6,
+                 dtype: str = "auto"):
         self.proc = AutoProcessor.from_pretrained(model_id)
+        # Colab T4 GPUs have no fast bfloat16, so pass dtype="fp16" there.
+        torch_dtype = {"auto": "auto", "bf16": torch.bfloat16, "fp16": torch.float16,
+                       "fp32": torch.float32}[dtype]
         self.model = AutoModelForImageTextToText.from_pretrained(
-            model_id, dtype="auto", device_map="auto").eval()
+            model_id, dtype=torch_dtype, device_map="auto").eval()
         self.video_root = Path(video_root)
         self.cache = Path(cache_dir)
         self.frames_now = frames_now
