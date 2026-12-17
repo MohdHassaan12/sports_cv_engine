@@ -47,6 +47,25 @@ sports_cv_engine/
 ### 3. Extensible Plugins (`basketball`, `cricket`, `badminton`)
 Starter classes in `src/sports/upcoming.py` and starter configs in `configs/templates/` demonstrate how to add new sports by subclassing `BaseSportAnalyzer` and decorating with `@SportRegistry.register("<sport>")`.
 
+## Web App: Upload Videos or Go Live (`python serve.py`)
+
+A local web app on your Mac for getting feedback on practice sessions and matches.
+
+```bash
+pip install -r requirements.txt
+brew install ffmpeg          # recommended: saves videos in a format every browser plays
+python serve.py              # then open http://127.0.0.1:8000
+```
+
+- **Upload video:** pick the sport, player and practice/match, upload a clip. The app runs the sport analyzer in the background and shows the overlaid video, summary stats, a speed-per-event chart, every stroke/shot/delivery (click one to jump the video to it) and the coaching report.
+- **Live camera:** choose the webcam (0) or iPhone via Continuity Camera (1) and press Start. The overlaid feed streams into the page with live stats. Everything from Start to Stop is recorded: `raw.mp4` (every camera frame), `annotated.mp4` (the HUD video), per-frame telemetry, events and a coaching report. The session then opens in the same review page as uploads.
+- **Sessions:** one library for uploads and live sessions, filterable by sport and player. Data lives in `data/sessions/<id>/` (git-ignored).
+
+Notes:
+- The server only listens on this Mac by default. `--host 0.0.0.0` exposes it to your Wi-Fi with **no login**, so only do that on a trusted network.
+- The `mock` detector is for demos and tests only; sessions that use it are flagged in the UI because their numbers are invented.
+- Live speeds are computed at the rate frames are actually analysed (measured during a short warm-up), not the camera's frame rate.
+
 ## Quick Start (macOS Apple Silicon)
 
 ### 1. Create a Python 3.11 virtual environment
