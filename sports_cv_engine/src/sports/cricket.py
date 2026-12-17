@@ -125,6 +125,8 @@ class CricketAnalyzer(BaseSportAnalyzer):
         self.bounce_detected = False
         self.bounce_point_px: Optional[Tuple[float, float]] = None
         self.contact_pose: Optional[PoseResult] = None
+        self.last_ball_state: Optional[BallState] = None
+        self.max_delivery_frames = int(ana_cfg.get("max_delivery_seconds", 2.5) * max(1.0, fps))
 
     def _pick_best(self, detections: List[Detection], label: str) -> Optional[Detection]:
         matches = [d for d in detections if d.label == label]
@@ -191,6 +193,14 @@ class CricketAnalyzer(BaseSportAnalyzer):
                     self._record_delivery(ctx, ball_state)
 
             self.prev_vy = ball_state.vy
+            self.last_ball_state = ball_state
+        elif self.in_delivery and self.last_ball_state is not None:
+            # Ball lost (left frame, hit bat/stumps, or detector dropout): close the delivery
+            self._record_delivery(ctx, self.last_ball_state)
+
+        # Safety net: never let a delivery stay open longer than max_delivery_frames
+        if self.in_delivery and (ctx.frame_idx - self.delivery_start_frame) > self.max_delivery_frames:
+            self._record_delivery(ctx, self.last_ball_state or ball_state)
 
         return {
             "deliveries": self.deliveries,
@@ -204,7 +214,7 @@ class CricketAnalyzer(BaseSportAnalyzer):
         self.deliveries += 1
 
         # Bowling speed = peak speed during this delivery
-        delivery_speed = max(self.peak_speed_kmh, 25.0)
+        delivery_speed = self.peak_speed_kmh  # no artificial floor
         self.delivery_speeds.append(delivery_speed)
         self.last_delivery_speed = delivery_speed
 
@@ -240,6 +250,7 @@ class CricketAnalyzer(BaseSportAnalyzer):
         )
         self.events.append(ev)
         self.in_delivery = False
+        self.last_ball_state = None
         self.peak_speed_kmh = 0.0  # Reset per-delivery peak
 
     def render_frame(self, frame: np.ndarray, ctx: FrameContext, telemetry: Dict[str, Any]) -> np.ndarray:

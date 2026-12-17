@@ -14,3 +14,6 @@ soccer-streaming-vqa.zip
 
 # macOS
 .DS_Store
+
+# Local web app session library (videos, telemetry, reports)
+sports_cv_engine/data/

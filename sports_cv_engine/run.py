@@ -43,24 +43,9 @@ def _load_dotenv_if_present(env_path: Path) -> None:
 
 
 def _load_config(sport: str, custom_config: str | None) -> Dict[str, Any]:
-    try:
-        import yaml
-    except ImportError as exc:
-        raise ImportError("PyYAML is required. Run: pip install -r requirements.txt") from exc
+    from src.core.config import load_sport_config
 
-    if custom_config:
-        cfg_path = Path(custom_config)
-    else:
-        base_dir = Path(__file__).resolve().parent
-        primary = base_dir / "configs" / f"{sport}.yaml"
-        template = base_dir / "configs" / "templates" / f"{sport}.yaml"
-        cfg_path = primary if primary.exists() else template
-
-    if not cfg_path.exists():
-        raise FileNotFoundError(f"Config file not found for sport '{sport}': {cfg_path}")
-
-    with cfg_path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+    return load_sport_config(sport, custom_config)
 
 
 def _parse_resolution(value: str | None) -> tuple[int, int] | None:

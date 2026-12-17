@@ -53,6 +53,7 @@ class TennisAnalyzer(BaseSportAnalyzer):
         self.coach = BiomechanicsCoach()
         self.forehand_count = 0
         self.backhand_count = 0
+        self.unclassified_count = 0
         self.forehand_speeds: List[float] = []
         self.backhand_speeds: List[float] = []
         self.form_scores: List[float] = []
@@ -86,8 +87,8 @@ class TennisAnalyzer(BaseSportAnalyzer):
                     return "forehand" if is_right_side else "backhand"
                 return "forehand" if not is_right_side else "backhand"
 
-        # Fallback if pose is temporarily occluded: alternate or use horizontal side
-        return "forehand" if (len(self.events) % 2 == 0) else "backhand"
+        # Pose not visible: do not guess. Counted separately as "unclassified".
+        return "unknown"
 
     def process_frame(self, frame: np.ndarray, ctx: FrameContext) -> Dict[str, Any]:
         ball_det = self._pick_best_detection(ctx.detections, "ball")
@@ -112,14 +113,16 @@ class TennisAnalyzer(BaseSportAnalyzer):
                 self.ball_moving_toward_wall = True
                 stroke_type = self._classify_stroke(ctx.pose, ball_state)
                 event_id = len(self.events) + 1
-                shot_speed = max(live_speed, 35.0)
+                shot_speed = live_speed  # no artificial floor: report what was measured
 
                 if stroke_type == "forehand":
                     self.forehand_count += 1
                     self.forehand_speeds.append(shot_speed)
-                else:
+                elif stroke_type == "backhand":
                     self.backhand_count += 1
                     self.backhand_speeds.append(shot_speed)
+                else:
+                    self.unclassified_count += 1
 
                 self.last_shot_speed_kmh = shot_speed
                 self.peak_speed_kmh = max(self.peak_speed_kmh, shot_speed)
@@ -278,6 +281,7 @@ class TennisAnalyzer(BaseSportAnalyzer):
             "total_strokes": len(self.events),
             "forehand_count": self.forehand_count,
             "backhand_count": self.backhand_count,
+            "unclassified_stroke_count": self.unclassified_count,
             "peak_speed_kmh": round(self.peak_speed_kmh, 1),
             "forehand_avg_kmh": round(float(np.mean(self.forehand_speeds)), 1) if self.forehand_speeds else None,
             "backhand_avg_kmh": round(float(np.mean(self.backhand_speeds)), 1) if self.backhand_speeds else None,
