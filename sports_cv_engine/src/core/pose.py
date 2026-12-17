@@ -256,7 +256,8 @@ class PoseEstimator:
             lms = result.pose_landmarks[0]
             for name, idx in LANDMARK_INDICES.items():
                 lm = lms[idx]
-                vis = float(getattr(lm, "visibility", 1.0) or 1.0)
+                raw_vis = getattr(lm, "visibility", None)
+                vis = 1.0 if raw_vis is None else float(raw_vis)
                 landmarks_px[name] = (crop_x1 + lm.x * rw, crop_y1 + lm.y * rh, vis)
             if result.pose_world_landmarks:
                 wlms = result.pose_world_landmarks[0]
