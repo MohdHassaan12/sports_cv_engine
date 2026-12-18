@@ -1,6 +1,6 @@
 # Computer Vision & AI Analytics Guide for Indian Games and Sports
 
-This guide translates the two Computer Vision (CV) sports-analytics pipelines observed in [video_ocr_analysis.md](file:///Users/mdhassan/Developer/Computer_Vision/Sample_CV_videos/video_ocr_analysis.md) into practical, production-ready architectures for **Indian games and sports**—covering **Kabaddi**, **Kho-Kho**, **Cricket (Gully & Professional)**, **Badminton**, **Carrom**, **Kushti (Wrestling)**, **Mallakhamb**, and **Archery**.
+This guide translates the two Computer Vision (CV) sports-analytics pipelines observed in [video_ocr_analysis.md](Sample_CV_videos/video_ocr_analysis.md) into practical, production-ready architectures for **Indian games and sports**—covering **Kabaddi**, **Kho-Kho**, **Cricket (Gully & Professional)**, **Badminton**, **Carrom**, **Kushti (Wrestling)**, **Mallakhamb**, and **Archery**.
 
 It also details how **Google's Gemini Decisions API (`gemini-decision-1`)** and the **Google Developer Knowledge MCP** can be integrated as the rule-adjudication, event-classification, and developer-workflow layers on top of frame-level CV telemetry.
 
@@ -8,7 +8,7 @@ It also details how **Google's Gemini Decisions API (`gemini-decision-1`)** and 
 
 ## 1. Baseline Patterns from the Reference CV Pipelines
 
-From [video_ocr_analysis.md](file:///Users/mdhassan/Developer/Computer_Vision/Sample_CV_videos/video_ocr_analysis.md), we have two complementary CV blueprints:
+From [video_ocr_analysis.md](Sample_CV_videos/video_ocr_analysis.md), we have two complementary CV blueprints:
 
 | Dimension | Pipeline A (Video 1: POV Tennis Sensor HUD) | Pipeline B (Video 2: 3D Ball & Goal-Line Telemetry) |
 | :--- | :--- | :--- |

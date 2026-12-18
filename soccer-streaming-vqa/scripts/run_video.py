@@ -24,12 +24,19 @@ def main() -> None:
     ap.add_argument("--videos", default="videos")
     ap.add_argument("--model", default="Qwen/Qwen3-VL-8B-Instruct")
     ap.add_argument("--only", default="", help="comma-separated subcategories to run (others left null)")
+    ap.add_argument("--dtype", default="auto", choices=["auto", "bf16", "fp16", "fp32"])
+    ap.add_argument("--samples", default="", help="comma-separated match halves to run, e.g. match_001_half_1")
+    ap.add_argument("--frames", type=int, default=6, help="frames per question for now/recall questions")
     args = ap.parse_args()
 
     only = {s.strip() for s in args.only.split(",") if s.strip()}
-    ans = VideoAnswerer(args.model, video_root=args.videos)
+    samples = {s.strip() for s in args.samples.split(",") if s.strip()}
+    ans = VideoAnswerer(args.model, video_root=args.videos, dtype=args.dtype,
+                        frames_now=args.frames, frames_recall=args.frames)
     preds, t0, n = {}, time.time(), 0
     for sid, qs in iter_by_sample(load_questions(args.input)):
+        if samples and sid not in samples:
+            continue
         for q in qs:
             if only and q.subcategory not in only:
                 continue
