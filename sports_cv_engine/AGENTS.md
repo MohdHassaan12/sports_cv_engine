@@ -6,6 +6,7 @@
 - **Run tests:** `.venv/bin/python -m unittest discover -s tests -v`
 - **List plugins:** `.venv/bin/python run.py --list-sports`
 - **File mode:** `.venv/bin/python run.py --sport tennis --input video.mp4`
+- **Web app:** `.venv/bin/python serve.py` → http://127.0.0.1:8000 (upload, live camera with auto-recording, session library). Code in `src/app/`.
 - **Live camera:** `.venv/bin/python run.py --sport tennis --source 0` (webcam) or `--source 1` (iPhone)
 
 ## Architecture

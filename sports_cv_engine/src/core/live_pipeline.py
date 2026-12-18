@@ -67,13 +67,15 @@ class FrameGrabber(threading.Thread):
 
     def __init__(
         self,
-        source: int,
+        source: "int | str",
         resolution: Optional[Tuple[int, int]] = None,
         use_avfoundation: bool = True,
         frame_callback: Optional[Callable[[np.ndarray], None]] = None,
     ) -> None:
         super().__init__(daemon=True, name="FrameGrabber")
         self.frame_callback = frame_callback
+        self._pace_to_fps = False
+        self.eof = False
         self.source = source
         self.resolution = resolution
         self.use_avfoundation = use_avfoundation and platform.system() == "Darwin"
@@ -86,8 +88,13 @@ class FrameGrabber(threading.Thread):
         self._ready = threading.Event()
 
     def run(self) -> None:
+        # A file path lets you replay a recorded clip as if it were a live camera
+        # (paced at the clip's frame rate) - handy for testing without a camera.
+        if isinstance(self.source, str):
+            self._cap = cv2.VideoCapture(self.source)
+            self._pace_to_fps = True
         # On macOS use AVFoundation backend for Continuity Camera support
-        if self.use_avfoundation:
+        elif self.use_avfoundation:
             self._cap = cv2.VideoCapture(self.source, cv2.CAP_AVFOUNDATION)
         else:
             self._cap = cv2.VideoCapture(self.source)
@@ -107,11 +114,21 @@ class FrameGrabber(threading.Thread):
         self.height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self._ready.set()
 
+        next_due = time.perf_counter()
         while not self._stop_event.is_set():
             ok, frame = self._cap.read()
             if not ok:
-                time.sleep(0.001)
+                if self._pace_to_fps:
+                    self.eof = True
+                    time.sleep(0.05)
+                else:
+                    time.sleep(0.001)
                 continue
+            if self._pace_to_fps:
+                next_due += 1.0 / max(1.0, self.fps)
+                delay = next_due - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
 
             if self.frame_callback is not None:
                 try:

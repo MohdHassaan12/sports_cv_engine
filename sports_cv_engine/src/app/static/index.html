@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sports CV feedback</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/library">sports cv <span>feedback</span></a>
+    <nav>
+      <a href="#/upload" data-nav="upload">Upload video</a>
+      <a href="#/live" data-nav="live">Live camera</a>
+      <a href="#/library" data-nav="library">Sessions</a>
+    </nav>
+  </header>
+  <main id="view"></main>
+
+  <template id="tpl-upload">
+    <section class="panel narrow">
+      <h1>Upload a video</h1>
+      <p class="muted">Film from a fixed phone on a tripod for the best results. You get the overlaid video, stats, every stroke or shot, and a coaching report.</p>
+      <form id="upload-form" class="form">
+        <label>Video file <input type="file" name="file" accept="video/*" required></label>
+        <div class="row">
+          <label>Sport <select name="sport" class="sport-select" required></select></label>
+          <label>Session <select name="session_type">
+            <option value="practice">Practice</option><option value="match">Match</option><option value="drill">Drill</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label>Player <input name="player" placeholder="e.g. hassan" value=""></label>
+          <label>Title <input name="title" placeholder="optional"></label>
+        </div>
+        <label>Notes for the report <textarea name="notes" rows="2" placeholder="optional: how it felt, what you were working on"></textarea></label>
+        <details>
+          <summary>Detector</summary>
+          <label>Backend <select name="backend">
+            <option value="auto">auto (Roboflow if configured, else local RF-DETR)</option>
+            <option value="rfdetr">local RF-DETR</option>
+            <option value="roboflow">Roboflow hosted</option>
+            <option value="mock">mock (demo only, numbers are fake)</option>
+          </select></label>
+        </details>
+        <button type="submit" class="primary">Analyse video</button>
+        <div class="upload-progress hidden"><div class="bar"><div></div></div><span></span></div>
+      </form>
+    </section>
+  </template>
+
+  <template id="tpl-live">
+    <section class="live-layout">
+      <div class="panel live-setup">
+        <h1>Live camera</h1>
+        <p class="muted">Everything is recorded from Start to Stop: the raw camera video, the overlaid video and all telemetry. The session then appears in Sessions with its report.</p>
+        <form id="live-form" class="form">
+          <div class="row">
+            <label>Sport <select name="sport" class="sport-select" required></select></label>
+            <label>Session <select name="session_type">
+              <option value="practice">Practice</option><option value="match">Match</option><option value="drill">Drill</option>
+            </select></label>
+          </div>
+          <div class="row">
+            <label>Camera <select name="source" id="camera-select">
+              <option value="0">0: built-in webcam</option><option value="1">1: iPhone (Continuity Camera)</option>
+            </select></label>
+            <label>&nbsp;<button type="button" id="scan-cameras">Scan cameras</button></label>
+          </div>
+          <div class="row">
+            <label>Player <input name="player" placeholder="e.g. hassan"></label>
+            <label>Title <input name="title" placeholder="optional"></label>
+          </div>
+          <details>
+            <summary>Advanced</summary>
+            <div class="row">
+              <label>Resolution <input name="resolution" placeholder="e.g. 1920x1080"></label>
+              <label>Inference width <input name="downscale" type="number" value="640" min="160" max="3840"></label>
+            </div>
+            <label>Backend <select name="backend">
+              <option value="auto">auto</option><option value="rfdetr">local RF-DETR</option>
+              <option value="roboflow">Roboflow hosted</option><option value="mock">mock (demo only)</option>
+            </select></label>
+          </details>
+          <button type="submit" class="primary" id="live-start">Start session</button>
+        </form>
+      </div>
+      <div class="panel live-view hidden">
+        <div class="live-head">
+          <span class="rec-dot"></span><strong id="live-state">starting</strong>
+          <span class="muted" id="live-meta"></span>
+          <span class="spacer"></span>
+          <button id="live-reset">Reset stats</button>
+          <button id="live-stop" class="danger">Stop and save</button>
+        </div>
+        <img id="live-img" alt="live overlaid camera feed">
+        <div id="live-stats" class="kv"></div>
+        <label class="notes">Notes for the report <textarea id="live-notes" rows="2" placeholder="optional"></textarea></label>
+      </div>
+    </section>
+  </template>
+
+  <template id="tpl-library">
+    <section class="panel">
+      <div class="lib-head">
+        <h1>Sessions</h1>
+        <span class="spacer"></span>
+        <select id="filter-sport"><option value="">All sports</option></select>
+        <input id="filter-player" placeholder="Filter by player">
+      </div>
+      <div id="sessions" class="cards"></div>
+    </section>
+  </template>
+
+  <template id="tpl-session">
+    <section class="session">
+      <div class="session-head">
+        <a href="#/library" class="muted">&larr; Sessions</a>
+        <h1 id="s-title"></h1>
+        <span id="s-sub" class="muted"></span>
+        <span class="spacer"></span>
+        <span id="s-status" class="badge"></span>
+      </div>
+      <div class="processing hidden"><div class="bar"><div></div></div><span></span></div>
+      <div class="error hidden"></div>
+      <div class="session-grid hidden">
+        <div class="panel video-panel">
+          <video id="s-video" controls playsinline preload="metadata"></video>
+          <div class="video-switch"></div>
+        </div>
+        <div class="panel">
+          <h2>Summary</h2>
+          <div id="s-summary" class="kv"></div>
+        </div>
+        <div class="panel">
+          <h2>Speed per event <span class="muted small">click a bar to jump to it</span></h2>
+          <div id="s-chart"></div>
+        </div>
+        <div class="panel events-panel">
+          <h2>Events <span class="muted small">click a row to jump to it</span></h2>
+          <table id="s-events"><thead><tr><th>#</th><th>time</th><th>type</th><th>speed</th><th>details</th></tr></thead><tbody></tbody></table>
+        </div>
+        <div class="panel report-panel">
+          <h2>Coaching report</h2>
+          <div id="s-report" class="report"></div>
+        </div>
+        <div class="panel">
+          <h2>Downloads</h2>
+          <div id="s-files" class="files"></div>
+          <button id="s-delete" class="danger small-btn">Delete session</button>
+        </div>
+      </div>
+    </section>
+  </template>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
