@@ -7,7 +7,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .base_sport import SportRegistry
 from .calibration import AutoScaleCalibrator
@@ -66,7 +66,13 @@ class VideoPipeline:
         input_path: str | Path,
         output_path: str | Path,
         max_frames: Optional[int] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
     ) -> Dict[str, Any]:
+        """Process a video file.
+
+        progress_cb, if given, is called as progress_cb(frames_done, total_frames)
+        every 15 frames (total_frames may be 0 when the container does not report it).
+        """
         import cv2
 
         in_path = Path(input_path)
@@ -189,6 +195,9 @@ class VideoPipeline:
                 frame_logs.append({"frame_idx": frame_idx, **telemetry})
                 frame_idx += 1
 
+                if progress_cb is not None and frame_idx % 15 == 0:
+                    progress_cb(frame_idx, total_frames)
+
                 if frame_idx % 30 == 0 and total_frames > 0:
                     elapsed = time.perf_counter() - t_start
                     proc_fps = frame_idx / max(1e-3, elapsed)
@@ -227,6 +236,11 @@ class VideoPipeline:
                 row = ev.to_dict()
                 csv_writer.writerow({k: row.get(k) for k in fieldnames})
 
+        frames_path = out_path.with_name(f"{out_path.stem}_frames.json")
+        with frames_path.open("w", encoding="utf-8") as f:
+            json.dump(frame_logs, f, default=str)
+
         summary["telemetry_json"] = str(json_path)
+        summary["frames_json"] = str(frames_path)
         summary["events_csv"] = str(csv_path)
         return summary

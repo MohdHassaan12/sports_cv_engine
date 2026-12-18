@@ -28,7 +28,7 @@ import time
 from collections import deque
 from pathlib import Path
 from queue import Empty, Full, Queue
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -70,8 +70,10 @@ class FrameGrabber(threading.Thread):
         source: int,
         resolution: Optional[Tuple[int, int]] = None,
         use_avfoundation: bool = True,
+        frame_callback: Optional[Callable[[np.ndarray], None]] = None,
     ) -> None:
         super().__init__(daemon=True, name="FrameGrabber")
+        self.frame_callback = frame_callback
         self.source = source
         self.resolution = resolution
         self.use_avfoundation = use_avfoundation and platform.system() == "Darwin"
@@ -110,6 +112,12 @@ class FrameGrabber(threading.Thread):
             if not ok:
                 time.sleep(0.001)
                 continue
+
+            if self.frame_callback is not None:
+                try:
+                    self.frame_callback(frame)
+                except Exception as exc:  # never let a recorder error kill capture
+                    print(f"[FrameGrabber] frame_callback error: {exc}")
 
             # Non-blocking put — if queue is full, discard old frame and replace
             try:
@@ -251,6 +259,34 @@ class InferenceWorker(threading.Thread):
 # Live pipeline with hotkeys and session recording
 # ---------------------------------------------------------------------------
 
+def measure_effective_fps(
+    result_queue: "Queue[_InferenceResult]",
+    camera_fps: float,
+    warmup_results: int = 12,
+    timeout_s: float = 15.0,
+) -> float:
+    """Measure how many frames per second the inference worker actually delivers.
+
+    The analyzers convert pixel motion per *processed* frame into km/h using the fps
+    they are given. In live mode the worker drops frames whenever inference is slower
+    than the camera, so passing the camera fps makes every speed wrong by the ratio
+    camera_fps / processed_fps. This measures the real processed rate during a short
+    warm-up so analyzers (and recordings of the overlaid video) use the true rate.
+    """
+    stamps: List[float] = []
+    deadline = time.perf_counter() + timeout_s
+    while len(stamps) < warmup_results and time.perf_counter() < deadline:
+        try:
+            result_queue.get(timeout=0.5)
+        except Empty:
+            continue
+        stamps.append(time.perf_counter())
+    if len(stamps) < 3:
+        return float(camera_fps)
+    measured = (len(stamps) - 1) / max(1e-3, stamps[-1] - stamps[0])
+    return float(max(1.0, min(measured, camera_fps or measured)))
+
+
 class LivePipeline:
     """Real-time camera → inference → HUD rendering pipeline with hotkeys.
 
@@ -355,14 +391,6 @@ class LivePipeline:
             mock_mode=is_mock,
         )
 
-        analyzer = SportRegistry.create(
-            name=self.sport,
-            config=self.config,
-            fps=fps,
-            width=width,
-            height=height,
-        )
-
         # 3. Start inference worker thread
         worker = InferenceWorker(
             input_queue=grabber.queue,
@@ -374,6 +402,19 @@ class LivePipeline:
             inference_downscale=self.inference_downscale,
         )
         worker.start()
+
+        # Analyzers must use the rate at which frames are actually analysed, not the
+        # camera rate (see measure_effective_fps).
+        camera_fps = fps
+        fps = measure_effective_fps(worker.result_queue, camera_fps)
+        print(f"[LivePipeline] Analysing at {fps:.1f} FPS (camera {camera_fps:.1f} FPS)")
+        analyzer = SportRegistry.create(
+            name=self.sport,
+            config=self.config,
+            fps=fps,
+            width=width,
+            height=height,
+        )
 
         # 4. Main render + display loop (runs on main thread for cv2.imshow)
         window_name = f"Sports CV Engine — {self.sport.title()} [LIVE]"

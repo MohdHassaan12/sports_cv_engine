@@ -102,6 +102,9 @@ class BasketballAnalyzer(BaseSportAnalyzer):
         self.shot_speeds: List[float] = []
         self.peak_arc_y: Optional[float] = None  # min y during flight (highest point)
         self.in_flight = False
+        self.reached_hoop = False
+        self.last_ball_state: Optional[BallState] = None
+        self.max_flight_frames = int(float(ana_cfg.get("max_flight_seconds", 3.0)) * max(1.0, fps))
         self.flight_start_y: float = 0.0
         self.last_shot_frame = -self.min_shot_gap
         self.prev_vy: float = 0.0
@@ -169,6 +172,7 @@ class BasketballAnalyzer(BaseSportAnalyzer):
                 and live_speed >= self.launch_speed_thresh):
 
                 self.in_flight = True
+                self.reached_hoop = False
                 self.flight_start_y = ball_state.y
                 self.peak_arc_y = ball_state.y
                 self.arc_trail = [(ball_state.x, ball_state.y)]
@@ -184,15 +188,29 @@ class BasketballAnalyzer(BaseSportAnalyzer):
                     self.peak_arc_y = ball_state.y
 
                 # Detect landing: ball near hoop or coming down and decelerating
+                # Wait until the ball actually crosses the rim plane before judging.
+                # (Previously the first frame near the hoop ended the shot, before the
+                # ball could pass through, so makes were never counted.)
                 prev_y_val = prev_ball.y if prev_ball else ball_state.y
-                if self._is_near_hoop(ball_state.x, ball_state.y):
-                    made = self._is_through_hoop(ball_state.x, ball_state.y, prev_y_val)
-                    self._record_shot(ctx, ball_state, made=made)
+                if self._is_through_hoop(ball_state.x, ball_state.y, prev_y_val):
+                    self._record_shot(ctx, ball_state, made=True)
+                elif self._is_near_hoop(ball_state.x, ball_state.y):
+                    self.reached_hoop = True
+                elif self.reached_hoop and ball_state.vy > 0:
+                    # Ball was at the rim and is now falling away outside it: miss
+                    self._record_shot(ctx, ball_state, made=False)
                 elif ball_state.vy > 3.0 and ball_state.y > self.flight_start_y:
                     # Ball came back down past its start = miss (didn't reach hoop)
                     self._record_shot(ctx, ball_state, made=False)
 
             self.prev_vy = ball_state.vy
+            self.last_ball_state = ball_state
+        elif self.in_flight and self.last_ball_state is not None:
+            # Ball lost mid-flight (left frame / occluded) without going through: miss
+            self._record_shot(ctx, self.last_ball_state, made=False)
+
+        if self.in_flight and (ctx.frame_idx - self.last_shot_frame) > self.max_flight_frames:
+            self._record_shot(ctx, self.last_ball_state or ball_state, made=False)
 
         return {
             "shots_attempted": self.shots_attempted,
@@ -209,7 +227,7 @@ class BasketballAnalyzer(BaseSportAnalyzer):
         if made:
             self.shots_made += 1
 
-        shot_speed = max(ball_state.speed_kmh, 5.0)
+        shot_speed = ball_state.speed_kmh  # no artificial floor
         self.shot_speeds.append(shot_speed)
         if self.release_angle is not None:
             self.release_angles.append(self.release_angle)
@@ -235,6 +253,7 @@ class BasketballAnalyzer(BaseSportAnalyzer):
         )
         self.events.append(ev)
         self.in_flight = False
+        self.reached_hoop = False
         self.peak_arc_y = None
 
     def render_frame(self, frame: np.ndarray, ctx: FrameContext, telemetry: Dict[str, Any]) -> np.ndarray:
