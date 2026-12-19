@@ -26,6 +26,7 @@ calibration:
   initial_ball_distance_m: 12.0
 
 analytics:
+  shot_speed_window_s: 0.2    # shot speed = peak over this long after launch (tracking lags at contact)
   contact_speed_jump_kmh: 18.0
   max_valid_speed_kmh: 160.0
   goal_line_tolerance_m: 0.6

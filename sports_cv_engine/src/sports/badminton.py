@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..core.base_sport import BaseSportAnalyzer, SportRegistry
-from ..core.calibration import SpeedEstimator
+from ..core.calibration import ShotSpeedWindow, SpeedEstimator
 from ..core.hud import (
     ACCENT_BLUE,
     ACCENT_GREEN,
@@ -124,6 +124,11 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
         self.last_shot_speed: Optional[float] = None
         self.last_shot_type: Optional[str] = None
 
+        # Shot speed = peak over a short window after the hit; the shot type is
+        # re-classified with that speed when the window closes.
+        self.shot_window = ShotSpeedWindow(fps, window_s=float(ana_cfg.get("shot_speed_window_s", 0.2)))
+        self._window_event: Optional[ShotEvent] = None
+
         # State machine
         self.in_rally_shot = False
         self.last_shot_frame = -self.min_shot_gap
@@ -132,6 +137,28 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
     def _pick_best(self, detections: List[Detection], label: str) -> Optional[Detection]:
         matches = [d for d in detections if d.label == label]
         return max(matches, key=lambda d: d.confidence) if matches else None
+
+    def _finalize_shot(self) -> None:
+        """Commit the open shot: peak speed from the window, final shot type, stats."""
+        ev = self._window_event
+        if ev is None:
+            return
+        self.shot_window.active = False
+        self._window_event = None
+        speed = self.shot_window.peak_speed_kmh
+        is_overhead = bool(ev.metadata.get("wrist_above_shoulder"))
+        shot_type = _classify_shot(self.shot_window.peak_vx, self.shot_window.peak_vy, speed, is_overhead)
+
+        ev.speed_kmh = speed
+        ev.event_type = shot_type
+        ev.metadata["shot_type"] = shot_type
+        self.last_shot_speed = speed
+        self.last_shot_type = shot_type
+        self.all_speeds.append(speed)
+        self.shot_counts[shot_type] = self.shot_counts.get(shot_type, 0) + 1
+        if shot_type == "smash":
+            self.smash_speeds.append(speed)
+            self.peak_smash_speed_kmh = max(self.peak_smash_speed_kmh, speed)
 
     def process_frame(self, frame: np.ndarray, ctx: FrameContext) -> Dict[str, Any]:
         ball_det = self._pick_best(ctx.detections, "ball")
@@ -146,6 +173,13 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
             live_speed = self.speed_est.speed_from_2d_velocity(ball_state.vx, ball_state.vy)
             ball_state.speed_kmh = live_speed
 
+            if self.shot_window.active and self._window_event is not None:
+                closed = self.shot_window.update(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
+                self._window_event.speed_kmh = self.shot_window.peak_speed_kmh
+                self.last_shot_speed = self.shot_window.peak_speed_kmh
+                if closed:
+                    self._finalize_shot()
+
             enough_gap = (ctx.frame_idx - self.last_shot_frame) >= self.min_shot_gap
 
             # Detect shot: shuttle velocity reversal or sharp acceleration
@@ -155,20 +189,15 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
             if (enough_gap and speed_spike and
                 (direction_change or not self.in_rally_shot)):
 
+                self._finalize_shot()
                 is_overhead = _wrist_above_shoulder(ctx.pose, self.dominant_hand)
+                # Provisional type and speed; finalized when the speed window closes
                 shot_type = _classify_shot(ball_state.vx, ball_state.vy, live_speed, is_overhead)
 
                 self.in_rally_shot = True
                 self.last_shot_frame = ctx.frame_idx
                 self.last_shot_speed = live_speed
                 self.last_shot_type = shot_type
-                self.all_speeds.append(live_speed)
-
-                self.shot_counts[shot_type] = self.shot_counts.get(shot_type, 0) + 1
-
-                if shot_type == "smash":
-                    self.smash_speeds.append(live_speed)
-                    self.peak_smash_speed_kmh = max(self.peak_smash_speed_kmh, live_speed)
 
                 # Record landing point (normalized)
                 landing_x = ball_state.x / max(1, ctx.width)
@@ -194,14 +223,18 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
                     },
                 )
                 self.events.append(ev)
+                self._window_event = ev
+                self.shot_window.start(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
 
             # Reset rally shot flag when shuttle slows down
             if live_speed < 8.0:
                 self.in_rally_shot = False
 
             self.prev_vx = ball_state.vx
+        elif self.shot_window.active:
+            self._finalize_shot()
 
-        total_shots = sum(self.shot_counts.values())
+        total_shots = len(self.events)
         return {
             "total_shots": total_shots,
             "last_shot_type": self.last_shot_type,
@@ -268,7 +301,7 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
         pad = 16
 
         # Panel 1 (top-left): Total Shots
-        total_shots = sum(self.shot_counts.values())
+        total_shots = len(self.events)
         cv2.putText(canvas, "RALLY SHOTS", (pad, h + 28), font, 0.55, ACCENT_BLUE, 2, cv2.LINE_AA)
         cv2.putText(canvas, str(total_shots), (pad, h + int(top_row_h * 0.68)), font, 1.55, TEXT_DARK, 3, cv2.LINE_AA)
 
@@ -309,9 +342,10 @@ class BadmintonAnalyzer(BaseSportAnalyzer):
         return canvas
 
     def get_summary(self) -> Dict[str, Any]:
+        self._finalize_shot()
         return {
             "sport": "badminton",
-            "total_shots": sum(self.shot_counts.values()),
+            "total_shots": len(self.events),
             "shot_breakdown": dict(self.shot_counts),
             "avg_speed_kmh": round(float(np.mean(self.all_speeds)), 1) if self.all_speeds else None,
             "peak_smash_speed_kmh": round(self.peak_smash_speed_kmh, 1) if self.peak_smash_speed_kmh > 0 else None,

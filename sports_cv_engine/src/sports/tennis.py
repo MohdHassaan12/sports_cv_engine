@@ -8,7 +8,7 @@ import numpy as np
 
 from ..core.base_sport import BaseSportAnalyzer, SportRegistry
 from ..core.biomechanics import BiomechanicsCoach, BiomechanicsReport
-from ..core.calibration import SpeedEstimator, WallZoneMapper
+from ..core.calibration import ShotSpeedWindow, SpeedEstimator, WallZoneMapper
 from ..core.hud import (
     ACCENT_BLUE,
     BG_LIGHT,
@@ -24,6 +24,15 @@ from ..core.tracker import BallKalmanTracker
 from ..core.types import BallState, Detection, FrameContext, PoseResult, ShotEvent
 
 
+# Unit vectors (image coordinates, y grows downward) for analytics.wall_direction
+_WALL_DIRECTIONS: Dict[str, Tuple[float, float]] = {
+    "left": (-1.0, 0.0),
+    "right": (1.0, 0.0),
+    "up": (0.0, -1.0),
+    "down": (0.0, 1.0),
+}
+
+
 @SportRegistry.register("tennis")
 class TennisAnalyzer(BaseSportAnalyzer):
     """Tracks tennis ball speed, forehand vs. backhand strokes, shot placement, and body pose."""
@@ -37,6 +46,16 @@ class TennisAnalyzer(BaseSportAnalyzer):
         self.dominant_hand = str(pose_cfg.get("dominant_hand", "right")).lower()
         self.min_stroke_gap = int(ana_cfg.get("min_stroke_gap_frames", 15))
         self.impact_speed_thresh = float(ana_cfg.get("impact_speed_threshold_kmh", 25.0))
+        # Image direction the ball travels when it is hit toward the wall.
+        wall_dir = str(ana_cfg.get("wall_direction", "left")).lower()
+        if wall_dir not in _WALL_DIRECTIONS:
+            raise ValueError(
+                f"analytics.wall_direction must be one of {sorted(_WALL_DIRECTIONS)}, got '{wall_dir}'"
+            )
+        self.wall_dir = _WALL_DIRECTIONS[wall_dir]
+        self.shot_window = ShotSpeedWindow(fps, window_s=float(ana_cfg.get("shot_speed_window_s", 0.2)))
+        self._window_stroke_type: Optional[str] = None
+        self._window_event: Optional[ShotEvent] = None
 
         self.tracker = BallKalmanTracker(
             max_missing_frames=8,
@@ -61,7 +80,7 @@ class TennisAnalyzer(BaseSportAnalyzer):
         self.peak_speed_kmh = 0.0
         self.last_shot_speed_kmh: Optional[float] = None
         self.last_stroke_frame = -self.min_stroke_gap
-        self.prev_vx: float = 0.0
+        self.prev_toward_wall: float = 0.0
         self.ball_moving_toward_wall: bool = False
         self.awaiting_wall_impact: bool = False
         self.pending_stroke_event: Optional[ShotEvent] = None
@@ -90,6 +109,20 @@ class TennisAnalyzer(BaseSportAnalyzer):
         # Pose not visible: do not guess. Counted separately as "unclassified".
         return "unknown"
 
+    def _finalize_stroke_speed(self) -> None:
+        """Commit the peak speed measured in the post-launch window to the session stats."""
+        if self._window_stroke_type is None:
+            return
+        self.shot_window.active = False
+        shot_speed = self.shot_window.peak_speed_kmh
+        if self._window_stroke_type == "forehand":
+            self.forehand_speeds.append(shot_speed)
+        elif self._window_stroke_type == "backhand":
+            self.backhand_speeds.append(shot_speed)
+        self.peak_speed_kmh = max(self.peak_speed_kmh, shot_speed)
+        self._window_stroke_type = None
+        self._window_event = None
+
     def process_frame(self, frame: np.ndarray, ctx: FrameContext) -> Dict[str, Any]:
         ball_det = self._pick_best_detection(ctx.detections, "ball")
         measurement = ball_det.center if ball_det else None
@@ -102,30 +135,43 @@ class TennisAnalyzer(BaseSportAnalyzer):
             live_speed = self.speed_est.speed_from_2d_velocity(ball_state.vx, ball_state.vy)
             ball_state.speed_kmh = live_speed
 
-            if ball_state.vx > 0.5:
+            # Velocity component toward the wall (pixels/frame); negative = coming back
+            toward_wall = ball_state.vx * self.wall_dir[0] + ball_state.vy * self.wall_dir[1]
+
+            # Refine the open stroke's speed with the peak seen since launch
+            if self.shot_window.active and self._window_event is not None:
+                closed = self.shot_window.update(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
+                self._window_event.speed_kmh = self.shot_window.peak_speed_kmh
+                self.last_shot_speed_kmh = self.shot_window.peak_speed_kmh
+                if closed:
+                    self._finalize_stroke_speed()
+
+            if toward_wall < -0.5:
                 self.ball_moving_toward_wall = False
 
             # Detect stroke launch using hysteresis so Kalman smoothing never misses the transition
-            going_to_wall = ball_state.vx < -2.0
+            going_to_wall = toward_wall > 2.0
             enough_gap = (ctx.frame_idx - self.last_stroke_frame) >= self.min_stroke_gap
 
             if going_to_wall and not self.ball_moving_toward_wall and enough_gap and live_speed >= self.impact_speed_thresh:
                 self.ball_moving_toward_wall = True
                 stroke_type = self._classify_stroke(ctx.pose, ball_state)
                 event_id = len(self.events) + 1
-                shot_speed = live_speed  # no artificial floor: report what was measured
+                # Provisional speed; refined to the peak over the next few frames
+                # (no artificial floor: report what was measured).
+                self._finalize_stroke_speed()
+                shot_speed = live_speed
+                self.shot_window.start(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
+                self._window_stroke_type = stroke_type
 
                 if stroke_type == "forehand":
                     self.forehand_count += 1
-                    self.forehand_speeds.append(shot_speed)
                 elif stroke_type == "backhand":
                     self.backhand_count += 1
-                    self.backhand_speeds.append(shot_speed)
                 else:
                     self.unclassified_count += 1
 
                 self.last_shot_speed_kmh = shot_speed
-                self.peak_speed_kmh = max(self.peak_speed_kmh, shot_speed)
                 self.last_stroke_frame = ctx.frame_idx
 
                 report = None
@@ -151,19 +197,23 @@ class TennisAnalyzer(BaseSportAnalyzer):
                     },
                 )
                 self.events.append(ev)
+                self._window_event = ev
                 self.pending_stroke_event = ev
                 self.awaiting_wall_impact = True
 
             # Detect wall impact (ball reverses from moving left toward wall to rebounding right)
             if self.awaiting_wall_impact and self.pending_stroke_event is not None:
-                if self.prev_vx < -1.5 and ball_state.vx >= 0.0:
+                if self.prev_toward_wall > 1.5 and toward_wall <= 0.0:
                     norm_pt = self.zone_mapper.map_point(ball_state.x, ball_state.y, ctx.width, ctx.height)
                     self.pending_stroke_event.placement_norm = norm_pt
                     self.pending_stroke_event.impact_px = (ball_state.x, ball_state.y)
                     self.awaiting_wall_impact = False
                     self.pending_stroke_event = None
 
-            self.prev_vx = ball_state.vx
+            self.prev_toward_wall = toward_wall
+        elif self.shot_window.active:
+            # Ball lost: keep the best speed measured so far
+            self._finalize_stroke_speed()
 
         return {
             "strokes": len(self.events),
@@ -276,6 +326,7 @@ class TennisAnalyzer(BaseSportAnalyzer):
         return canvas
 
     def get_summary(self) -> Dict[str, Any]:
+        self._finalize_stroke_speed()
         return {
             "sport": "tennis",
             "total_strokes": len(self.events),

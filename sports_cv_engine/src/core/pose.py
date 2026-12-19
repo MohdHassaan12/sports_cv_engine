@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import urllib.request
+import warnings
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -63,10 +64,15 @@ def _ensure_pose_task_model(variant: str = "lite") -> Optional[Path]:
         return model_path
 
     url = _POSE_MODEL_URLS.get(variant, _POSE_MODEL_URLS["lite"])
+    # Download to a temp name first so an interrupted download never leaves a
+    # truncated model file that looks valid on the next run.
+    tmp_path = model_path.with_suffix(".task.part")
     try:
-        urllib.request.urlretrieve(url, str(model_path))
+        urllib.request.urlretrieve(url, str(tmp_path))
+        tmp_path.replace(model_path)
         return model_path
     except Exception:
+        tmp_path.unlink(missing_ok=True)
         return None
 
 
@@ -184,9 +190,18 @@ class PoseEstimator:
                     min_tracking_confidence=min_tracking_confidence,
                 )
                 self._task_landmarker = vision.PoseLandmarker.create_from_options(options)
-        except Exception:
+        except Exception as exc:
             self._legacy_pose = None
             self._task_landmarker = None
+            warnings.warn(f"MediaPipe pose could not be started ({exc}); pose and form analysis are off.")
+            return
+
+        if self._legacy_pose is None and self._task_landmarker is None:
+            # Usually the pose model download failed (offline, or blocked by a proxy).
+            warnings.warn(
+                "MediaPipe pose model is unavailable, so pose and form analysis are off. "
+                "Download pose_landmarker_lite.task and point SPORTS_CV_POSE_MODEL at it."
+            )
 
     def _smooth_landmarks(
         self, raw: Dict[str, Tuple[float, float, float]]
@@ -252,6 +267,7 @@ class PoseEstimator:
             mp_img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
             result = self._task_landmarker.detect(mp_img)
             if not result.pose_landmarks:
+                self._prev_landmarks = None
                 return PoseResult()
             lms = result.pose_landmarks[0]
             for name, idx in LANDMARK_INDICES.items():
@@ -267,6 +283,7 @@ class PoseEstimator:
         elif self._legacy_pose is not None:
             results = self._legacy_pose.process(rgb)
             if not results.pose_landmarks:
+                self._prev_landmarks = None
                 return PoseResult()
             for name, idx in LANDMARK_INDICES.items():
                 lm = results.pose_landmarks.landmark[idx]

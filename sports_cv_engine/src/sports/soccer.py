@@ -8,7 +8,7 @@ import numpy as np
 
 from ..core.base_sport import BaseSportAnalyzer, SportRegistry
 from ..core.biomechanics import BiomechanicsCoach, BiomechanicsReport
-from ..core.calibration import MonocularDepthCalibrator, SpeedEstimator
+from ..core.calibration import MonocularDepthCalibrator, ShotSpeedWindow, SpeedEstimator
 from ..core.hud import (
     ACCENT_GREEN,
     ACCENT_ORANGE,
@@ -52,11 +52,20 @@ class SoccerAnalyzer(BaseSportAnalyzer):
             ball_diameter_m=float(cal_cfg.get("ball_diameter_m", 0.22)),
             camera_fov_deg=float(cal_cfg.get("camera_fov_deg", 65.0)),
         )
+        max_speed = float(ana_cfg.get("max_valid_speed_kmh", 160.0))
+        # 2D fallback (used when depth can't be estimated). The video pipeline may
+        # auto-calibrate its pixels_per_meter from the player's height.
         self.speed_est = SpeedEstimator(
             fps=fps,
-            pixels_per_meter=60.0,
-            max_valid_speed_kmh=float(ana_cfg.get("max_valid_speed_kmh", 160.0)),
+            pixels_per_meter=float(cal_cfg.get("pixels_per_meter", 60.0)),
+            max_valid_speed_kmh=max_speed,
         )
+        # Separate estimator for 3D speed so the two kinds of measurement never share
+        # one smoothing window (they used to, which blended 2D and 3D values).
+        self.speed_est_3d = SpeedEstimator(fps=fps, max_valid_speed_kmh=max_speed)
+        # Kick speed = peak over a short window after contact (speed lags at contact)
+        self.kick_window = ShotSpeedWindow(fps, window_s=float(ana_cfg.get("shot_speed_window_s", 0.2)))
+        self._kick_event: Optional[ShotEvent] = None
 
         self.net_bbox: Optional[Tuple[float, float, float, float]] = None
         self.current_ball: Optional[BallState] = None
@@ -127,13 +136,17 @@ class SoccerAnalyzer(BaseSportAnalyzer):
             ball_state.world_xyz = xyz
 
             # Blend 3D speed with 2D fallback for robustness
-            spd_3d = self.speed_est.speed_from_3d_position(xyz)
+            spd_3d = self.speed_est_3d.speed_from_3d_position(xyz)
             spd_2d = self.speed_est.speed_from_2d_velocity(ball_state.vx, ball_state.vy)
             self.current_speed_kmh = spd_3d if spd_3d > 0.5 else spd_2d
             ball_state.speed_kmh = self.current_speed_kmh
 
             if self.current_speed_kmh > self.peak_shot_speed_kmh:
                 self.peak_shot_speed_kmh = self.current_speed_kmh
+
+            if self.kick_window.active and self._kick_event is not None:
+                self.kick_window.update(ctx.frame_idx, self.current_speed_kmh, ball_state.vx, ball_state.vy)
+                self._kick_event.speed_kmh = self.kick_window.peak_speed_kmh
 
             # Distance to goal line (meters)
             if xyz is not None:
@@ -157,20 +170,21 @@ class SoccerAnalyzer(BaseSportAnalyzer):
                 self.contact_pose = ctx.pose
                 self.contact_report = self.coach.evaluate(ctx.pose.joint_angles, sport="soccer")
                 self.contact_frame_idx = ctx.frame_idx
-                self.events.append(
-                    ShotEvent(
-                        event_id=len(self.events) + 1,
-                        frame_idx=ctx.frame_idx,
-                        timestamp_s=ctx.frame_idx / max(1.0, ctx.fps),
-                        event_type="kick_contact",
-                        speed_kmh=self.current_speed_kmh,
-                        impact_px=(ball_state.x, ball_state.y),
-                        metadata={
-                            "joint_angles": ctx.pose.joint_angles.to_dict(),
-                            "biomechanics": self.contact_report.to_dict(),
-                        },
-                    )
+                kick_ev = ShotEvent(
+                    event_id=len(self.events) + 1,
+                    frame_idx=ctx.frame_idx,
+                    timestamp_s=ctx.frame_idx / max(1.0, ctx.fps),
+                    event_type="kick_contact",
+                    speed_kmh=self.current_speed_kmh,
+                    impact_px=(ball_state.x, ball_state.y),
+                    metadata={
+                        "joint_angles": ctx.pose.joint_angles.to_dict(),
+                        "biomechanics": self.contact_report.to_dict(),
+                    },
                 )
+                self.events.append(kick_ev)
+                self._kick_event = kick_ev
+                self.kick_window.start(ctx.frame_idx, self.current_speed_kmh, ball_state.vx, ball_state.vy)
 
             # Goal-line crossing detection
             if (

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..core.base_sport import BaseSportAnalyzer, SportRegistry
-from ..core.calibration import MonocularDepthCalibrator, SpeedEstimator
+from ..core.calibration import MonocularDepthCalibrator, ShotSpeedWindow, SpeedEstimator
 from ..core.hud import (
     ACCENT_BLUE,
     ACCENT_GREEN,
@@ -100,6 +100,10 @@ class BasketballAnalyzer(BaseSportAnalyzer):
         self.release_angles: List[float] = []
         self.elbow_angles: List[Optional[float]] = []
         self.shot_speeds: List[float] = []
+        # Release speed/angle = values at the peak speed in a short window after release
+        # (the tracker's velocity still lags on the frame release is first detected).
+        self.release_window = ShotSpeedWindow(fps, window_s=float(ana_cfg.get("shot_speed_window_s", 0.2)))
+        self.release_speed_kmh: Optional[float] = None
         self.peak_arc_y: Optional[float] = None  # min y during flight (highest point)
         self.in_flight = False
         self.reached_hoop = False
@@ -177,11 +181,20 @@ class BasketballAnalyzer(BaseSportAnalyzer):
                 self.peak_arc_y = ball_state.y
                 self.arc_trail = [(ball_state.x, ball_state.y)]
                 self.release_angle = _release_angle_deg(ball_state.vx, ball_state.vy)
+                self.release_speed_kmh = live_speed
+                self.release_window.start(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
                 self.last_elbow_angle = _elbow_angle_at_release(ctx.pose, self.dominant_hand)
                 self.contact_pose = ctx.pose if ctx.pose and ctx.pose.detected else None
                 self.last_shot_frame = ctx.frame_idx
 
             # Track arc during flight
+            if self.in_flight and self.release_window.active and ctx.frame_idx > self.last_shot_frame:
+                self.release_window.update(ctx.frame_idx, live_speed, ball_state.vx, ball_state.vy)
+                self.release_speed_kmh = self.release_window.peak_speed_kmh
+                angle = _release_angle_deg(self.release_window.peak_vx, self.release_window.peak_vy)
+                if angle is not None:
+                    self.release_angle = angle
+
             if self.in_flight:
                 self.arc_trail.append((ball_state.x, ball_state.y))
                 if self.peak_arc_y is None or ball_state.y < self.peak_arc_y:
@@ -227,7 +240,10 @@ class BasketballAnalyzer(BaseSportAnalyzer):
         if made:
             self.shots_made += 1
 
-        shot_speed = ball_state.speed_kmh  # no artificial floor
+        # Release speed, not the speed at the rim (no artificial floor)
+        shot_speed = self.release_speed_kmh if self.release_speed_kmh is not None else ball_state.speed_kmh
+        self.release_window.active = False
+        self.release_speed_kmh = None
         self.shot_speeds.append(shot_speed)
         if self.release_angle is not None:
             self.release_angles.append(self.release_angle)
