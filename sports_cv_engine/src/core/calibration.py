@@ -120,16 +120,18 @@ class SpeedEstimator:
         pixels_per_meter: float = 85.0,
         max_valid_speed_kmh: float = 200.0,
         smoothing_window: int = 4,
+        fit_window: int = 6,
     ) -> None:
         self.fps = max(1.0, fps)
         self.pixels_per_meter = max(1.0, pixels_per_meter)
         self.max_valid_speed_kmh = max_valid_speed_kmh
         self._window: Deque[float] = deque(maxlen=smoothing_window)
-        self._prev_xyz: Optional[Tuple[float, float, float]] = None
+        # Recent 3D positions used for a least-squares velocity fit (see speed_from_3d_position)
+        self._xyz_history: Deque[Tuple[float, float, float]] = deque(maxlen=max(3, fit_window))
 
     def reset(self) -> None:
         self._window.clear()
-        self._prev_xyz = None
+        self._xyz_history.clear()
 
     def speed_from_2d_velocity(self, vx_px: float, vy_px: float, scale_factor: float = 1.0) -> float:
         """Convert pixel/frame velocity to smoothed km/h."""
@@ -139,21 +141,32 @@ class SpeedEstimator:
         return self._push_and_smooth(kmh)
 
     def speed_from_3d_position(self, xyz: Optional[Tuple[float, float, float]]) -> float:
-        """Convert consecutive 3D world positions (meters) to smoothed km/h."""
+        """Convert a stream of per-frame 3D world positions (meters) to smoothed km/h.
+
+        Monocular depth comes from the ball's pixel diameter, so a 1 px jitter in the
+        detected box moves the depth estimate by tens of centimetres. Differencing two
+        consecutive frames turns that jitter straight into speed spikes. Instead, fit a
+        straight line through the last few positions (least squares) and use its slope,
+        which averages the jitter out.
+        """
         if xyz is None:
-            self._prev_xyz = None
+            self._xyz_history.clear()
             return 0.0
-        if self._prev_xyz is None:
-            self._prev_xyz = xyz
+        self._xyz_history.append(xyz)
+        n = len(self._xyz_history)
+        if n < 3:
             return 0.0
 
-        dx = xyz[0] - self._prev_xyz[0]
-        dy = xyz[1] - self._prev_xyz[1]
-        dz = xyz[2] - self._prev_xyz[2]
-        self._prev_xyz = xyz
+        t_mean = (n - 1) * 0.5
+        denom = sum((i - t_mean) ** 2 for i in range(n))
+        slope = []
+        for axis in range(3):
+            vals = [p[axis] for p in self._xyz_history]
+            v_mean = sum(vals) / n
+            slope.append(sum((i - t_mean) * (v - v_mean) for i, v in enumerate(vals)) / denom)
 
-        dist_m = math.sqrt(dx * dx + dy * dy + dz * dz)
-        kmh = dist_m * self.fps * 3.6
+        meters_per_frame = math.sqrt(slope[0] ** 2 + slope[1] ** 2 + slope[2] ** 2)
+        kmh = meters_per_frame * self.fps * 3.6
         return self._push_and_smooth(kmh)
 
     def _push_and_smooth(self, kmh: float) -> float:
@@ -189,3 +202,47 @@ class WallZoneMapper:
         u = (nx - self.u_min) / max(1e-5, self.u_max - self.u_min)
         v = (ny - self.v_min) / max(1e-5, self.v_max - self.v_min)
         return (min(max(u, 0.02), 0.98), min(max(v, 0.02), 0.98))
+
+
+class ShotSpeedWindow:
+    """Measures a shot's speed as the peak over a short window after launch.
+
+    The Kalman tracker and the median smoothing in SpeedEstimator both lag behind a
+    sudden change of direction, so the speed reported on the frame where a launch is
+    first detected still mixes in the slower pre-contact motion. On synthetic
+    trajectories that under-reported fast shots by up to a third. Watching the next
+    few frames and keeping the peak recovers the true launch speed.
+
+    The window closes early if the ball reverses direction (it hit a wall, the
+    ground, or the opponent's racket), so the next motion is never counted.
+    """
+
+    def __init__(self, fps: float, window_s: float = 0.2, min_frames: int = 6) -> None:
+        self.window_frames = max(min_frames, int(round(window_s * max(1.0, fps))))
+        self.active = False
+        self.start_frame = 0
+        self.peak_speed_kmh = 0.0
+        self.peak_vx = 0.0
+        self.peak_vy = 0.0
+        self._dir: Tuple[float, float] = (0.0, 0.0)
+
+    def start(self, frame_idx: int, speed_kmh: float, vx: float, vy: float) -> None:
+        self.active = True
+        self.start_frame = frame_idx
+        self.peak_speed_kmh = speed_kmh
+        self.peak_vx, self.peak_vy = vx, vy
+        norm = math.hypot(vx, vy) or 1.0
+        self._dir = (vx / norm, vy / norm)
+
+    def update(self, frame_idx: int, speed_kmh: float, vx: float, vy: float) -> bool:
+        """Feed the current frame. Returns True on the frame the window closes."""
+        if not self.active:
+            return False
+        reversed_dir = (vx * self._dir[0] + vy * self._dir[1]) < 0.0
+        if not reversed_dir and speed_kmh > self.peak_speed_kmh:
+            self.peak_speed_kmh = speed_kmh
+            self.peak_vx, self.peak_vy = vx, vy
+        if reversed_dir or (frame_idx - self.start_frame) >= self.window_frames:
+            self.active = False
+            return True
+        return False

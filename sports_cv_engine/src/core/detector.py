@@ -161,12 +161,18 @@ class LocalRFDETRDetector(BaseDetector):
         try:
             from PIL import Image
             import rfdetr
-            from rfdetr.util.coco_classes import COCO_CLASSES
         except ImportError as exc:
             raise ImportError(
                 "rfdetr (and Pillow) must be installed for local RF-DETR inference. "
                 "Run: pip install -r requirements.txt"
             ) from exc
+
+        try:
+            # Recent rfdetr releases (checked: 1.13.2) ship this as rfdetr.assets.coco_classes;
+            # older ones (checked: 1.1.0) as rfdetr.util.coco_classes.
+            from rfdetr.assets.coco_classes import COCO_CLASSES
+        except ImportError:
+            from rfdetr.util.coco_classes import COCO_CLASSES
 
         self._pil_image = Image
         self._class_names = custom_class_names or COCO_CLASSES
@@ -250,7 +256,8 @@ class MockDetector(BaseDetector):
 
         if self.sport == "soccer":
             net_bbox = (w * 0.14, h * 0.45, w * 0.72, h * 0.62)
-            progress = min(1.0, max(0.0, (t - 15) / 35.0))
+            # Ball at rest for 15 frames, then a kick that reaches the goal in ~0.4 s
+            progress = min(1.0, max(0.0, (t - 15) / 12.0))
             bx = w * (0.76 - 0.50 * progress)
             by = h * (0.60 - 0.08 * np.sin(progress * np.pi) - 0.04 * progress)
             r = max(10.0, 28.0 - 14.0 * progress)

@@ -26,6 +26,7 @@ calibration:
   pixels_per_meter: 70.0
 
 analytics:
+  shot_speed_window_s: 0.2    # shot speed = peak over this long after launch (tracking lags at contact)
   min_shot_gap_frames: 20
   launch_speed_threshold_kmh: 8.0
   arc_apex_min_height_ratio: 0.15

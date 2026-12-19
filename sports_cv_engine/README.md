@@ -37,10 +37,13 @@ sports_cv_engine/
 ### 1. Tennis (`--sport tennis`)
 - **Detections & Tracking:** Fine-tuned RF-DETR ball detection smoothed by a 2D Kalman filter with a speed-colored trajectory trail.
 - **Stroke Analytics:** Automatic stroke counting, **forehand vs. backhand** classification from dominant wrist position relative to torso midline, current/peak shot speed (km/h), and forehand vs. backhand averages.
+- **Camera setup:** set `analytics.wall_direction` in `configs/tennis.yaml` to the way the ball moves on screen when you hit it toward the wall (`left`, `right`, `up` for a tripod behind you, or `down`). Strokes going any other way are not counted.
+- **Shot speed:** measured as the peak over the first `shot_speed_window_s` (default 0.2 s) after contact, because ball tracking lags for a few frames when the ball changes direction. Same for soccer kicks, basketball release speed and badminton shots.
 - **Placement & HUD:** Numbered wall-impact markers overlaid on the video + a 5-panel bottom dashboard (`strokes`, `forehand / backhand`, `shot speed`, `speed history` bar chart, `shot placement` target map).
 
 ### 2. Soccer (`--sport soccer`)
 - **Detections & 3D Calibration:** RF-DETR detection for `ball`, `net`, and `player`, paired with pinhole monocular depth estimation from `BALL PX` and real ball diameter (`0.22 m`) to compute live 3D `(X, Y, Z)` coordinates and **Ball Distance to Goal Line**.
+- **3D speed:** fitted as a straight line through the last 6 ball positions, which smooths out the depth jitter that comes from a 1 px wobble in the ball's box size.
 - **Goal-Line Crossing:** Detects goal crossings inside the net plane, triggers `GOAL!!` with crossing `(X, Z)` coordinates, and draws a red target reticle at the entry point.
 - **Biomechanics at Contact:** Freezes a **Pose at Contact** magenta skeleton inset and a Left/Right **Joint Angles** table (`shoulder-to-hip`, `hip-to-knee`, `knee-to-ankle`) at the exact kick frame.
 

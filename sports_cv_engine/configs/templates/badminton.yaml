@@ -25,6 +25,7 @@ calibration:
   pixels_per_meter: 75.0
 
 analytics:
+  shot_speed_window_s: 0.2    # shot speed = peak over this long after launch (tracking lags at contact)
   min_shot_gap_frames: 12
   shot_speed_threshold_kmh: 15.0
   max_valid_speed_kmh: 500.0  # Smashes can reach 400+ km/h

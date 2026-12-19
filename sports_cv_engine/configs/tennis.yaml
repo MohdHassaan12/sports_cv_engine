@@ -32,6 +32,8 @@ calibration:
 analytics:
   min_stroke_gap_frames: 15
   impact_speed_threshold_kmh: 25.0
+  wall_direction: left        # image direction the ball moves when hit toward the wall: left | right | up | down
+  shot_speed_window_s: 0.2    # shot speed = peak over this long after launch (tracking lags at contact)
   max_valid_speed_kmh: 220.0
   trail_length: 22
 
