@@ -1,14 +1,14 @@
 "use strict";
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const view = $("#view");
-let pollTimer = null;
-let liveTimer = null;
+let timers = [];
 let sportsCache = null;
 
-function esc(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
+// ---------------------------------------------------------------- helpers
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
@@ -25,154 +25,194 @@ async function sports() {
   return sportsCache;
 }
 
-async function fillSportSelects(root) {
-  const list = await sports();
-  root.querySelectorAll(".sport-select").forEach((sel) => {
-    sel.innerHTML = list.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-  });
-}
-
-function mount(tplId) {
-  clearInterval(pollTimer);
-  clearInterval(liveTimer);
+function mount(tplId, nav) {
+  timers.forEach(clearInterval);
+  timers = [];
   view.innerHTML = "";
   view.appendChild($(tplId).content.cloneNode(true));
-}
-
-function setNav(name) {
-  document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === name));
-}
-
-function prettyKey(k) {
-  return k.replace(/_/g, " ").replace(/\bkmh\b/, "km/h").replace(/\bpct\b/, "%").replace(/\bdeg\b/, "°");
-}
-
-function prettyVal(v) {
-  if (v === null || v === undefined || v === "") return "--";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(1);
-  if (Array.isArray(v)) return v.length > 6 ? `${v.length} items` : v.map(prettyVal).join(", ");
-  if (typeof v === "object") return Object.entries(v).map(([a, b]) => `${prettyKey(a)}: ${prettyVal(b)}`).join(" · ");
-  return String(v);
-}
-
-const HIDDEN_SUMMARY_KEYS = new Set([
-  "input_video", "output_video", "telemetry_json", "events_csv", "frames_json", "camera_source",
-  "speed_history", "placements", "placements_norm", "bounce_points_norm", "landing_points_norm",
-]);
-
-function renderKV(el, obj) {
-  // Long nested values (e.g. full biomechanics reports) belong in the coaching report, not a stat tile.
-  const rows = Object.entries(obj || {}).filter(([k, v]) =>
-    !HIDDEN_SUMMARY_KEYS.has(k) && !(Array.isArray(v) && v.length > 6) && prettyVal(v).length <= 90);
-  el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(prettyKey(k))}</span><b>${esc(prettyVal(v))}</b></div>`).join("") || '<p class="muted">No data yet.</p>';
+  $$("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === nav));
 }
 
 function fmtTime(s) {
-  if (s === null || s === undefined) return "--";
+  if (s === null || s === undefined || !isFinite(s)) return "--";
   const m = Math.floor(s / 60);
-  return `${m}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
+  return `${m}:${String(Math.floor(s - m * 60)).padStart(2, "0")}`;
 }
 
-// Minimal Markdown -> HTML for the coaching report (escaped first).
-function md(text) {
-  const lines = esc(text).split("\n");
-  let html = "", inList = false;
-  for (const raw of lines) {
-    const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>");
-    const h = line.match(/^(#{1,4})\s+(.*)/);
-    const li = line.match(/^\s*[-*]\s+(.*)/) || line.match(/^\s*\d+\.\s+(.*)/);
-    if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${li[1]}</li>`; continue; }
-    if (inList) { html += "</ul>"; inList = false; }
-    if (h) html += `<h${Number(h[1].length) + 2}>${h[2]}</h${Number(h[1].length) + 2}>`;
-    else if (line.trim()) html += `<p>${line}</p>`;
+function fmtNum(v, unit = "") {
+  if (v === null || v === undefined || v === "") return "--";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (typeof v === "number") return (Number.isInteger(v) ? v : v.toFixed(1)) + unit;
+  return String(v) + unit;
+}
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", " +
+    d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+// Remember choices between visits so the forms are one tap.
+const prefs = {
+  get: (k, d) => localStorage.getItem("scv." + k) ?? d,
+  set: (k, v) => localStorage.setItem("scv." + k, v),
+};
+
+// Chips (single choice) and segmented controls share this.
+function wireChoice(container, onChange) {
+  $$("button", container).forEach((b) => b.addEventListener("click", () => {
+    $$("button", container).forEach((x) => x.classList.toggle("on", x === b));
+    onChange && onChange(b.dataset.v);
+  }));
+}
+const choiceValue = (container) => ($("button.on", container) || {}).dataset?.v;
+
+async function fillChoices(root) {
+  const list = await sports();
+  const last = prefs.get("sport", list[0]);
+  $$(".sport-chips", root).forEach((box) => {
+    box.innerHTML = list.map((s) => `<button type="button" data-v="${esc(s)}" class="${s === last ? "on" : ""}">${esc(cap(s))}</button>`).join("");
+    if (!$("button.on", box)) box.firstElementChild?.classList.add("on");
+    wireChoice(box, (v) => prefs.set("sport", v));
+  });
+  $$(".seg[data-name=session_type]", root).forEach((box) => {
+    const lastType = prefs.get("session_type", "practice");
+    $$("button", box).forEach((b) => b.classList.toggle("on", b.dataset.v === lastType));
+    wireChoice(box, (v) => prefs.set("session_type", v));
+  });
+  $$(".player-input", root).forEach((inp) => {
+    inp.value = prefs.get("player", "");
+    inp.addEventListener("change", () => prefs.set("player", inp.value.trim()));
+  });
+}
+
+// The numbers that matter most for each sport (shown as the big tiles).
+const KEY_STATS = {
+  tennis: [["total_strokes", "Strokes"], ["forehand_count", "Forehands"], ["backhand_count", "Backhands"], ["peak_speed_kmh", "Top speed", " km/h"]],
+  soccer: [["peak_shot_speed_kmh", "Shot speed", " km/h"], ["goal_scored", "Goal"]],
+  basketball: [["shots_made", "Made"], ["shots_attempted", "Attempts"], ["fg_pct", "Accuracy", "%"], ["avg_release_angle_deg", "Release angle", "°"]],
+  cricket: [["deliveries", "Deliveries"], ["avg_speed_kmh", "Avg speed", " km/h"], ["peak_speed_kmh", "Top speed", " km/h"]],
+  badminton: [["total_shots", "Shots"], ["avg_speed_kmh", "Avg speed", " km/h"], ["peak_smash_speed_kmh", "Top smash", " km/h"]],
+};
+
+const LIVE_STATS = {
+  tennis: [["strokes", "Strokes"], ["live_speed_kmh", "Speed", " km/h"], ["last_shot_speed_kmh", "Last shot", " km/h"], ["peak_speed_kmh", "Top speed", " km/h"]],
+  soccer: [["current_speed_kmh", "Speed", " km/h"], ["peak_shot_speed_kmh", "Shot speed", " km/h"], ["distance_to_goal_m", "To goal", " m"], ["goal_scored", "Goal"]],
+  basketball: [["shots_made", "Made"], ["shots_attempted", "Attempts"], ["fg_pct", "Accuracy", "%"], ["release_angle_deg", "Release", "°"]],
+  cricket: [["deliveries", "Deliveries"], ["live_speed_kmh", "Speed", " km/h"], ["last_delivery_speed_kmh", "Last ball", " km/h"], ["peak_speed_kmh", "Top speed", " km/h"]],
+  badminton: [["total_shots", "Shots"], ["live_speed_kmh", "Speed", " km/h"], ["last_shot_type", "Last shot"], ["peak_smash_speed_kmh", "Top smash", " km/h"]],
+};
+
+function prettyKey(k) {
+  return cap(k.replace(/_kmh$/, " (km/h)").replace(/_deg$/, " (°)").replace(/_pct$/, " (%)").replace(/_m$/, " (m)").replace(/_/g, " "));
+}
+
+function statTiles(el, data, defs) {
+  let picked = (defs || []).filter(([k]) => k in (data || {}));
+  if (!picked.length) {
+    picked = Object.entries(data || {}).filter(([, v]) => typeof v === "number").slice(0, 4).map(([k]) => [k, prettyKey(k)]);
   }
-  if (inList) html += "</ul>";
-  return html;
+  el.innerHTML = picked.map(([k, label, unit]) =>
+    `<div class="stat"><b>${esc(fmtNum(data[k]))}${unit && data[k] !== null && data[k] !== undefined ? `<small>${esc(unit.trim())}</small>` : ""}</b><span>${esc(label)}</span></div>`).join("");
 }
 
 // ---------------------------------------------------------------- upload
 async function showUpload() {
-  mount("#tpl-upload");
-  setNav("upload");
-  await fillSportSelects(view);
+  mount("#tpl-upload", "upload");
+  await fillChoices(view);
   const form = $("#upload-form");
+  const drop = $("#drop");
+  const fileInput = $("input[type=file]", drop);
+
+  const showFile = () => {
+    const f = fileInput.files[0];
+    drop.classList.toggle("has-file", !!f);
+    $(".drop-main", drop).innerHTML = f ? esc(f.name) : "Drop a video here or <u>browse</u>";
+    $(".drop-file", drop).textContent = f ? `${(f.size / 1e6).toFixed(1)} MB · click to change` : "";
+  };
+  fileInput.addEventListener("change", showFile);
+  ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) { fileInput.files = e.dataTransfer.files; showFile(); } });
+
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (!fileInput.files.length) { drop.classList.add("shake"); setTimeout(() => drop.classList.remove("shake"), 400); return; }
     const data = new FormData(form);
-    if (!data.get("player")) data.set("player", "default_player");
-    const prog = $(".upload-progress", form);
+    data.set("sport", choiceValue($(".sport-chips", form)));
+    data.set("session_type", choiceValue($(".seg", form)) || "practice");
+    data.set("player", (data.get("player") || "").trim() || "default_player");
+    prefs.set("player", (form.elements["player"].value || "").trim());
+
+    const prog = $(".progress", form);
+    const btn = $("button[type=submit]", form);
     prog.classList.remove("hidden");
-    $("button[type=submit]", form).disabled = true;
+    btn.disabled = true;
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/uploads");
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        const pct = Math.round((ev.loaded / ev.total) * 100);
-        $(".bar > div", prog).style.width = pct + "%";
-        $("span", prog).textContent = `Uploading ${pct}%`;
-      }
+      if (!ev.lengthComputable) return;
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      $(".bar i", prog).style.width = pct + "%";
+      $("span", prog).textContent = `Uploading ${pct}%`;
     };
+    const fail = (msg) => { $("span", prog).textContent = `Upload failed: ${msg}`; btn.disabled = false; };
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const meta = JSON.parse(xhr.responseText);
-        location.hash = `#/session/${meta.id}`;
-      } else {
-        let msg = xhr.statusText;
-        try { msg = JSON.parse(xhr.responseText).detail; } catch (_) {}
-        $("span", prog).textContent = `Upload failed: ${msg}`;
-        $("button[type=submit]", form).disabled = false;
-      }
+      if (xhr.status >= 200 && xhr.status < 300) location.hash = `#/session/${JSON.parse(xhr.responseText).id}`;
+      else { let m = xhr.statusText; try { m = JSON.parse(xhr.responseText).detail; } catch (_) {} fail(m); }
     };
-    xhr.onerror = () => { $("span", prog).textContent = "Upload failed: network error"; $("button[type=submit]", form).disabled = false; };
+    xhr.onerror = () => fail("network error");
     xhr.send(data);
   });
 }
 
 // ---------------------------------------------------------------- live
 async function showLive() {
-  mount("#tpl-live");
-  setNav("live");
-  await fillSportSelects(view);
+  mount("#tpl-live", "live");
+  await fillChoices(view);
+  const camSel = $("#camera-select");
+  camSel.value = prefs.get("camera", "0");
+  camSel.addEventListener("change", () => prefs.set("camera", camSel.value));
 
   $("#scan-cameras").addEventListener("click", async () => {
     const btn = $("#scan-cameras");
-    btn.disabled = true; btn.textContent = "Scanning…";
+    btn.disabled = true; btn.textContent = "Looking…";
     try {
       const { cameras } = await api("/api/cameras");
-      const sel = $("#camera-select");
-      sel.innerHTML = cameras.length
-        ? cameras.map((c) => `<option value="${c.index}">${c.index}: ${c.width}x${c.height} @ ${c.fps} fps</option>`).join("")
-        : '<option value="0">No cameras found (check Camera permission)</option>';
+      camSel.innerHTML = cameras.length
+        ? cameras.map((c) => `<option value="${c.index}">Camera ${c.index} · ${c.width}×${c.height}</option>`).join("")
+        : '<option value="0">No camera found. Check camera permission.</option>';
     } catch (err) { alert(err.message); }
-    btn.disabled = false; btn.textContent = "Scan cameras";
+    btn.disabled = false; btn.textContent = "Find cameras";
   });
 
   const status = await api("/api/live/status");
-  if (status.state && status.state !== "idle" && status.state !== "failed") {
-    startLiveView();
-  }
+  if (status.state && !["idle", "failed"].includes(status.state)) return startLiveView(status.sport);
 
   $("#live-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = new FormData(e.target);
+    const f = e.target;
+    const sport = choiceValue($(".sport-chips", f));
     const body = {
-      sport: f.get("sport"), source: f.get("source"), session_type: f.get("session_type"),
-      player: f.get("player") || "default_player", title: f.get("title") || "",
-      backend: f.get("backend"), resolution: f.get("resolution") || null,
-      downscale: f.get("downscale") ? Number(f.get("downscale")) : null,
+      sport, source: camSel.value,
+      session_type: choiceValue($(".seg", f)) || "practice",
+      player: f.elements["player"].value.trim() || "default_player", title: f.elements["title"].value.trim(),
+      backend: f.elements["backend"].value, resolution: f.elements["resolution"].value.trim() || null,
+      downscale: f.elements["downscale"].value ? Number(f.elements["downscale"].value) : null,
     };
+    prefs.set("player", f.elements["player"].value.trim());
     $("#live-start").disabled = true;
     try {
       await api("/api/live/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      startLiveView();
+      startLiveView(sport);
     } catch (err) {
       alert(`Could not start: ${err.message}`);
+      $("#live-start").disabled = false;
     }
-    $("#live-start").disabled = false;
   });
 }
 
-function startLiveView() {
+function startLiveView(sport) {
   $(".live-setup").classList.add("hidden");
   $(".live-view").classList.remove("hidden");
   $("#live-img").src = "/api/live/stream?t=" + Date.now();
@@ -183,191 +223,216 @@ function startLiveView() {
       const s = await api("/api/live/status");
       if (s.state === "idle") return;
       sessionId = s.session_id;
-      $("#live-state").textContent = s.state === "live" ? "recording" : s.state;
-      $("#live-meta").textContent = `${s.sport} · ${fmtTime(s.elapsed_s)} · analysing ${s.analysis_fps} fps of ${s.camera_fps} fps camera`;
-      renderKV($("#live-stats"), s.telemetry);
-      if (s.state === "failed") {
-        $("#live-state").textContent = "failed";
-        $("#live-meta").textContent = s.error || "";
-      }
+      const label = { live: "Recording", calibrating: "Getting ready", starting: "Starting", failed: "Failed" }[s.state] || cap(s.state);
+      $("#live-state").textContent = label;
+      $(".live-bar").classList.toggle("is-live", s.state === "live");
+      $("#live-meta").textContent = s.state === "failed" ? (s.error || "") : `${cap(s.sport)} · ${fmtTime(s.elapsed_s)}`;
+      statTiles($("#live-stats"), s.telemetry, LIVE_STATS[s.sport || sport]);
     } catch (_) {}
   };
   tick();
-  liveTimer = setInterval(tick, 500);
+  timers.push(setInterval(tick, 500));
 
   $("#live-reset").addEventListener("click", () => api("/api/live/reset", { method: "POST" }).catch((e) => alert(e.message)));
   $("#live-stop").addEventListener("click", async () => {
-    $("#live-stop").disabled = true;
-    $("#live-stop").textContent = "Saving…";
-    clearInterval(liveTimer);
-    $("#live-img").src = "";
+    const btn = $("#live-stop");
+    btn.disabled = true; btn.textContent = "Saving…";
+    timers.forEach(clearInterval);
+    $("#live-img").removeAttribute("src");
     try {
       const meta = await api("/api/live/stop", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ notes: $("#live-notes").value || null }),
       });
       location.hash = `#/session/${meta.id || sessionId}`;
-    } catch (err) {
-      alert(err.message);
-      $("#live-stop").disabled = false;
-    }
+    } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = "Stop and save"; }
   });
 }
 
-// ---------------------------------------------------------------- library
-async function showLibrary() {
-  mount("#tpl-library");
-  setNav("library");
+// ---------------------------------------------------------------- sessions list
+const STATUS_LABEL = { done: "Ready", failed: "Failed", live: "Recording", queued: "Queued", processing: "Analysing", reporting: "Analysing", encoding: "Analysing" };
+
+async function showSessions() {
+  mount("#tpl-sessions", "sessions");
   const list = await sports();
-  $("#filter-sport").innerHTML += list.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
   const { sessions } = await api("/api/sessions");
+  const sportBox = $("#filter-sport");
+  sportBox.innerHTML = `<button data-v="" class="on">All</button>` + list.map((s) => `<button data-v="${esc(s)}">${esc(cap(s))}</button>`).join("");
 
   const draw = () => {
-    const sp = $("#filter-sport").value;
-    const pl = $("#filter-player").value.trim().toLowerCase();
-    const rows = sessions.filter((m) => (!sp || m.sport === sp) && (!pl || (m.player || "").toLowerCase().includes(pl)));
+    const sp = choiceValue(sportBox) || "";
+    const q = $("#filter-player").value.trim().toLowerCase();
+    const rows = sessions.filter((m) => (!sp || m.sport === sp) &&
+      (!q || `${m.player} ${m.title}`.toLowerCase().includes(q)));
     $("#sessions").innerHTML = rows.length ? rows.map((m) => `
-      <a class="card" href="#/session/${esc(m.id)}">
-        <div class="card-top"><span class="sport">${esc(m.sport)}</span><span class="badge ${esc(m.status)}">${esc(m.status)}</span></div>
-        <div class="card-title">${esc(m.title)}</div>
-        <div class="muted small">${esc(m.kind === "live" ? "Live camera" : "Upload")} · ${esc(m.player)} · ${esc(new Date(m.created_at).toLocaleString())}</div>
+      <a class="item" href="#/session/${esc(m.id)}">
+        <span class="sport-tag">${esc(cap(m.sport))}</span>
+        <span class="item-main"><b>${esc(m.title)}</b><span class="hint">${esc(m.player === "default_player" ? "" : m.player + " · ")}${m.kind === "live" ? "Live" : "Upload"} · ${esc(cap(m.session_type))}</span></span>
+        <span class="hint when">${esc(fmtDate(m.created_at))}</span>
+        <span class="status ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span>
       </a>`).join("")
-      : '<p class="muted">No sessions yet. Upload a video or start a live camera session.</p>';
+      : sessions.length ? '<p class="empty">No sessions match.</p>'
+      : `<div class="empty"><p>No sessions yet.</p><p class="hint">Upload a video or start a live session to get feedback.</p></div>`;
   };
-  $("#filter-sport").addEventListener("change", draw);
+  wireChoice(sportBox, draw);
   $("#filter-player").addEventListener("input", draw);
   draw();
 }
 
-// ---------------------------------------------------------------- session
-function speedChart(el, events, video) {
-  const pts = events.filter((e) => typeof e.speed_kmh === "number");
-  if (!pts.length) { el.innerHTML = '<p class="muted">No speeds recorded.</p>'; return; }
-  const W = 520, H = 160, pad = 26;
-  const max = Math.max(...pts.map((e) => e.speed_kmh), 1);
-  const bw = Math.max(4, Math.min(36, (W - pad * 2) / pts.length - 4));
-  const color = (v) => { const t = v / max; return t > 0.85 ? "#e5484d" : t > 0.65 ? "#f5a524" : t > 0.45 ? "#e9c46a" : "#a3c55b"; };
-  const bars = pts.map((e, i) => {
-    const x = pad + i * ((W - pad * 2) / pts.length) + 2;
-    const h = (e.speed_kmh / max) * (H - pad * 2);
-    return `<g class="bar-g" data-t="${e.timestamp_s}"><title>#${e.event_id} ${e.event_type}: ${e.speed_kmh.toFixed(1)} km/h</title>
-      <rect x="${x}" y="${H - pad - h}" width="${bw}" height="${h}" fill="${color(e.speed_kmh)}"></rect>
-      <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${e.event_id}</text></g>`;
-  }).join("");
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart"><line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="#bbb"/>
-    <text x="${pad}" y="14" class="axis">max ${max.toFixed(0)} km/h</text>${bars}</svg>`;
-  el.querySelectorAll(".bar-g").forEach((g) => g.addEventListener("click", () => seek(video, Number(g.dataset.t))));
-}
-
+// ---------------------------------------------------------------- session review
 function seek(video, t) {
   if (!isFinite(t)) return;
-  video.currentTime = Math.max(0, t - 1.0); // start a second before the moment
+  video.currentTime = Math.max(0, t - 1); // a second of run-up
   video.play().catch(() => {});
 }
 
-function eventDetails(e) {
-  const md = e.metadata || {};
-  const parts = [];
-  for (const [k, v] of Object.entries(md)) {
-    if (k === "joint_angles" || v === null || v === undefined || typeof v === "object") continue;
-    parts.push(`${prettyKey(k)}: ${prettyVal(v)}`);
-  }
-  return parts.join(" · ");
+function speedChart(el, events, video) {
+  const pts = events.filter((e) => typeof e.speed_kmh === "number");
+  if (!pts.length) { el.innerHTML = ""; return; }
+  const W = 400, H = 110, pad = 4, top = 18;
+  const max = Math.max(...pts.map((e) => e.speed_kmh), 1);
+  const step = (W - pad * 2) / pts.length;
+  const bw = Math.max(3, Math.min(22, step - 3));
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart">
+    <text x="${pad}" y="11">Speed per event · top ${max.toFixed(0)} km/h · click a bar to watch it</text>
+    ${pts.map((e, i) => {
+      const h = Math.max(2, (e.speed_kmh / max) * (H - top - pad));
+      return `<rect data-t="${e.timestamp_s}" x="${pad + i * step}" y="${H - pad - h}" width="${bw}" height="${h}" rx="2"><title>#${e.event_id} · ${e.speed_kmh.toFixed(1)} km/h · ${fmtTime(e.timestamp_s)}</title></rect>`;
+    }).join("")}</svg>`;
+  $$("rect", el).forEach((r) => r.addEventListener("click", () => seek(video, Number(r.dataset.t))));
 }
 
+const eventLabel = (t) => cap(String(t || "").replace(/^delivery_/, "").replace(/_/g, " "));
+
+function renderFeedback(el, coaching) {
+  const s = coaching && coaching.session;
+  if (!s) { el.innerHTML = '<p class="hint">No feedback for this session.</p>'; return; }
+  const pr = s.player_reflection || {};
+  const fixes = (s.mistakes || []).slice(0, 3);
+  const good = pr.what_went_well || [];
+  const prog = coaching.progress || {};
+  const delta = (v, unit) => (typeof v === "number" && v !== 0 && prog.session_count > 1)
+    ? `<em class="${v > 0 ? "up" : "down"}">${v > 0 ? "+" : ""}${v.toFixed(1)}${unit}</em>` : "";
+
+  el.innerHTML = `
+    <div class="scores">
+      <div><b>${fmtNum(s.form_score)}</b><span>Form ${delta(prog.form_score_delta, "")}</span></div>
+      <div><b>${fmtNum(s.consistency_score, "%")}</b><span>Consistency ${delta(prog.consistency_delta, "%")}</span></div>
+      <div><b>${fmtNum(s.avg_speed_kmh)}</b><span>Avg km/h ${delta(prog.avg_speed_delta_kmh, "")}</span></div>
+    </div>
+    ${fixes.length ? `<div class="label top">Work on</div>
+      ${fixes.map((m) => `<div class="fix ${esc(m.severity)}"><b>${esc(m.title)}</b><p>${esc(m.detail)}</p>${m.drill ? `<p class="drill">Drill: ${esc(m.drill)}</p>` : ""}</div>`).join("")}` : ""}
+    ${good.length ? `<div class="label top">Went well</div><ul class="good">${good.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+    ${pr.next_session_focus ? `<div class="label top">Next session</div><p>${esc(pr.next_session_focus)}</p>` : ""}
+    ${prog.session_count > 1 ? `<p class="hint">Compared with your previous ${esc(s.sport)} sessions (${prog.session_count} so far).</p>` : ""}`;
+}
+
+const FILE_LABELS = {
+  "annotated_web.mp4": "Overlaid video", "annotated.mp4": "Overlaid video (original encoding)", "raw.mp4": "Raw camera video",
+  "annotated_events.csv": "Events (CSV)", "annotated.json": "Summary and events (JSON)",
+  "annotated_frames.json": "Frame-by-frame data (JSON)", "coaching_report.md": "Coaching report (Markdown)",
+  "coaching_report.json": "Coaching report (JSON)",
+};
+
 async function showSession(id) {
-  mount("#tpl-session");
-  setNav("library");
+  mount("#tpl-session", "sessions");
   let rendered = false;
+  const busyStates = ["queued", "processing", "reporting", "encoding", "live"];
 
   const load = async () => {
     let d;
     try { d = await api(`/api/sessions/${encodeURIComponent(id)}`); }
-    catch (err) { $(".error").textContent = err.message; $(".error").classList.remove("hidden"); clearInterval(pollTimer); return; }
+    catch (err) { $("#s-error").textContent = err.message; $("#s-error").classList.remove("hidden"); timers.forEach(clearInterval); return; }
     const m = d.meta;
     $("#s-title").textContent = m.title;
-    $("#s-sub").textContent = `${m.sport} · ${m.kind === "live" ? "live camera" : "upload"} · ${m.player} · ${new Date(m.created_at).toLocaleString()}`;
-    $("#s-status").textContent = m.status;
-    $("#s-status").className = `badge ${m.status}`;
+    $("#s-sub").textContent = [cap(m.sport), m.kind === "live" ? "Live" : "Upload", cap(m.session_type),
+      m.player !== "default_player" ? m.player : "", fmtDate(m.created_at)].filter(Boolean).join(" · ");
+    $("#s-status").textContent = STATUS_LABEL[m.status] || m.status;
+    $("#s-status").className = `status ${m.status}`;
+    $("#s-mock").classList.toggle("hidden", m.backend !== "mock");
 
-    const busy = ["queued", "processing", "reporting", "encoding", "live"].includes(m.status);
-    $(".processing").classList.toggle("hidden", !busy);
+    const busy = busyStates.includes(m.status);
+    const prog = $("#s-progress");
+    prog.classList.toggle("hidden", !busy);
     if (busy) {
-      $(".processing .bar > div").style.width = Math.round((m.progress || 0) * 100) + "%";
-      $(".processing span").textContent = m.status === "processing"
-        ? `Analysing video… ${Math.round((m.progress || 0) * 100)}% (${m.frames_done || 0} frames)`
-        : m.status === "live" ? "This live session is still recording." : `${m.status}…`;
-    }
-    $(".mock-warning")?.remove();
-    if (m.backend === "mock") {
-      $(".session-head").insertAdjacentHTML("afterend",
-        '<div class="error mock-warning">This session used the mock detector. Its numbers are made up for demo purposes and say nothing about your play.</div>');
+      const pct = Math.round((m.progress || 0) * 100);
+      $(".bar i", prog).style.width = pct + "%";
+      $("span", prog).textContent = m.status === "live" ? "Still recording." : m.status === "processing" ? `Analysing… ${pct}%` : "Finishing up…";
     }
     if (m.status === "failed") {
-      $(".error").textContent = `Processing failed: ${m.error || "unknown error"}`;
-      $(".error").classList.remove("hidden");
+      $("#s-error").textContent = `Something went wrong: ${m.error || "unknown error"}`;
+      $("#s-error").classList.remove("hidden");
     }
-    if (!busy) clearInterval(pollTimer);
+    if (!busy) timers.forEach(clearInterval);
     if (busy || rendered || !d.summary) return;
     rendered = true;
+    $(".review").classList.remove("hidden");
 
-    $(".session-grid").classList.remove("hidden");
+    // video, with an Overlay / Raw switch for live sessions
     const video = $("#s-video");
     const sources = [];
-    if (d.files.includes("annotated_web.mp4")) sources.push(["Overlaid", "annotated_web.mp4"]);
-    else if (d.files.includes("annotated.mp4")) sources.push(["Overlaid", "annotated.mp4"]);
-    if (d.files.includes("raw.mp4")) sources.push(["Raw camera", "raw.mp4"]);
-    const setSrc = (name) => { video.src = `/api/sessions/${encodeURIComponent(id)}/files/${name}`; };
+    if (d.files.includes("annotated_web.mp4")) sources.push(["Overlay", "annotated_web.mp4"]);
+    else if (d.files.includes("annotated.mp4")) sources.push(["Overlay", "annotated.mp4"]);
+    if (d.files.includes("raw.mp4")) sources.push(["Raw", "raw.mp4"]);
+    const setSrc = (f) => { video.src = `/api/sessions/${encodeURIComponent(id)}/files/${f}`; };
     if (sources.length) setSrc(sources[0][1]);
-    $(".video-switch").innerHTML = sources.length > 1
-      ? sources.map(([label, name], i) => `<button data-f="${name}" class="${i === 0 ? "active" : ""}">${label}</button>`).join("") : "";
-    $(".video-switch").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
-      $(".video-switch").querySelectorAll("button").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active"); setSrc(b.dataset.f);
-    }));
+    const sw = $(".video-switch");
+    if (sources.length > 1) {
+      sw.innerHTML = `<div class="seg small">${sources.map(([l, f], i) => `<button type="button" data-v="${f}" class="${i ? "" : "on"}">${l}</button>`).join("")}</div>`;
+      wireChoice($(".seg", sw), setSrc);
+    }
     if (!d.files.includes("annotated_web.mp4")) {
-      $(".video-switch").insertAdjacentHTML("beforeend",
-        '<p class="muted small">If the video does not play, install ffmpeg (<code>brew install ffmpeg</code>) so new sessions are saved in a browser-friendly format.</p>');
+      sw.insertAdjacentHTML("beforeend", '<span class="hint">Video not playing? Run <code>brew install ffmpeg</code>, then analyse it again.</span>');
     }
 
-    renderKV($("#s-summary"), d.summary);
+    statTiles($("#s-stats"), d.summary, KEY_STATS[m.sport]);
+    renderFeedback($("#s-feedback"), d.coaching);
+
+    // events
     speedChart($("#s-chart"), d.events, video);
+    $("#s-events").innerHTML = d.events.length ? d.events.map((e) => `
+      <button type="button" class="ev" data-t="${e.timestamp_s}">
+        <span class="ev-t">${fmtTime(e.timestamp_s)}</span>
+        <span class="ev-type">${esc(eventLabel(e.event_type))}</span>
+        <span class="ev-v">${typeof e.speed_kmh === "number" ? e.speed_kmh.toFixed(0) + " km/h" : ""}</span>
+      </button>`).join("") : '<p class="hint">Nothing detected.</p>';
+    $$(".ev", $("#s-events")).forEach((b) => b.addEventListener("click", () => {
+      $$(".ev").forEach((x) => x.classList.toggle("on", x === b));
+      seek(video, Number(b.dataset.t));
+    }));
 
-    $("#s-events tbody").innerHTML = d.events.map((e) => `
-      <tr data-t="${e.timestamp_s}"><td>${e.event_id}</td><td>${fmtTime(e.timestamp_s)}</td><td>${esc(e.event_type)}</td>
-      <td>${typeof e.speed_kmh === "number" ? e.speed_kmh.toFixed(1) + " km/h" : "--"}</td><td class="small">${esc(eventDetails(e))}</td></tr>`).join("")
-      || '<tr><td colspan="5" class="muted">No strokes, shots or deliveries detected.</td></tr>';
-    $("#s-events tbody").querySelectorAll("tr[data-t]").forEach((tr) => tr.addEventListener("click", () => seek(video, Number(tr.dataset.t))));
-
-    if (d.files.includes("coaching_report.md")) {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/files/coaching_report.md`);
-      $("#s-report").innerHTML = md(await res.text());
-    } else {
-      $("#s-report").innerHTML = '<p class="muted">No coaching report for this session.</p>';
-    }
-
-    const labels = { "annotated.mp4": "Overlaid video", "annotated_web.mp4": "Overlaid video (web)", "raw.mp4": "Raw camera video",
-      "annotated.json": "Summary + events (JSON)", "annotated_events.csv": "Events (CSV)", "annotated_frames.json": "Per-frame telemetry (JSON)",
-      "coaching_report.md": "Coaching report (Markdown)", "coaching_report.json": "Coaching report (JSON)" };
-    $("#s-files").innerHTML = d.files.map((f) => `<a href="/api/sessions/${encodeURIComponent(id)}/files/${f}" download>${esc(labels[f] || f)}</a>`).join("");
+    // details
+    const skip = new Set(["sport", "input_video", "output_video", "telemetry_json", "events_csv", "frames_json", "camera_source"]);
+    $("#s-allstats").innerHTML = Object.entries(d.summary)
+      .filter(([k, v]) => !skip.has(k) && (v === null || typeof v !== "object"))
+      .map(([k, v]) => `<div><span>${esc(prettyKey(k))}</span><b>${esc(fmtNum(v))}</b></div>`).join("");
+    const order = Object.keys(FILE_LABELS);
+    $("#s-files").innerHTML = d.files.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b))
+      .map((f) => `<a href="/api/sessions/${encodeURIComponent(id)}/files/${f}" download>${esc(FILE_LABELS[f] || f)}</a>`).join("");
     $("#s-delete").addEventListener("click", async () => {
       if (!confirm("Delete this session and all its files? This cannot be undone.")) return;
-      try { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }); location.hash = "#/library"; }
+      try { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }); location.hash = "#/sessions"; }
       catch (err) { alert(err.message); }
     });
+
+    // tabs
+    $$(".tabs button").forEach((b) => b.addEventListener("click", () => {
+      $$(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+      $$(".tab").forEach((t) => t.classList.toggle("hidden", t.dataset.tab !== b.dataset.tab));
+    }));
   };
   await load();
-  pollTimer = setInterval(load, 1500);
+  timers.push(setInterval(load, 1500));
 }
 
 // ---------------------------------------------------------------- router
 function route() {
-  const h = location.hash || "#/library";
+  const h = location.hash || "#/sessions";
   const m = h.match(/^#\/session\/([a-z0-9_-]+)$/);
   if (m) return showSession(m[1]);
   if (h.startsWith("#/upload")) return showUpload();
   if (h.startsWith("#/live")) return showLive();
-  return showLibrary();
+  return showSessions();
 }
 window.addEventListener("hashchange", route);
 route();
